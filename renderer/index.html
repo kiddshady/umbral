@@ -92,6 +92,9 @@
           <button class="op-navitem" data-view="pc" data-tip="Send files to your other PC" data-tip-key="Ctrl+4" data-tip-side="right">
             <i data-icon="pc"></i> Other PC <span class="op-navitem__count ub-count is-hot" id="n-pc"></span>
           </button>
+          <button class="op-navitem" data-view="chat" data-tip="Messages with your other PC" data-tip-key="Ctrl+5" data-tip-side="right">
+            <i data-icon="chat"></i> Chat <span class="op-navitem__count ub-count is-hot" id="n-chat"></span>
+          </button>
         </div>
       </div>
 
@@ -105,6 +108,18 @@
 
     <!-- ── Vista ─────────────────────────────────────────────────────────── -->
     <main class="op-main" id="view"></main>
+
+    <!-- ── Compositor: el del Chat. En las otras vistas está plegado ───────── -->
+    <div class="op-composer" id="composer" inert>
+      <div class="op-composer__in"><div class="op-composer__pad">
+        <div class="op-composer__box">
+          <div class="op-composer__row">
+            <textarea class="op-composer__input" id="composer-input" rows="1" spellcheck="false" aria-label="Message"></textarea>
+            <button class="op-composer__send" id="composer-send" disabled aria-label="Send" data-tip="Send" data-tip-key="Enter"><i data-icon="keyUp"></i></button>
+          </div>
+        </div>
+      </div></div>
+    </div>
   </div>
 
   <!-- ── Statusbar: dónde escucha Umbral ──────────────────────────────────── -->

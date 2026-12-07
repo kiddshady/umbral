@@ -1,8 +1,8 @@
 /* ═══════════════════════════════════════════════════════════════════════════
    UMBRAL — renderer
-   Cuatro vistas en el rail: Recibidas (teléfono → PC), Para el celu (PC →
+   Cinco vistas en el rail: Recibidas (teléfono → PC), Para el celu (PC →
    teléfono), el Notepad, un texto de paso que comparten la PC, el celu y CC,
-   y la otra PC (1.1), un puente aparte del celu. Las piezas son de Opal (desde la 0.13; antes, de Onyx): el router hace
+   la otra PC (1.1), un puente aparte del celu, y el Chat con ella (1.2). Las piezas son de Opal (desde la 0.13; antes, de Onyx): el router hace
    el fundido entre ellas, reconcile() pone la galería al día tarjeta por
    tarjeta, y menú, modal, toast y tooltip son los overlays del framework. Lo
    propio de Umbral es el visor, el QR, el velo de arrastrar y la tarjeta de
@@ -14,7 +14,7 @@ import { Tooltip, Toast, Menu, FieldMenu, Modal } from './overlays.js';
 import Router from './router.js';
 import { initClickFlash, initScrollFades, raf2, exit, swap, numero, frase, reconcile, stagger, deslizarAncho, celda, roll, contador, ocupar } from './motion.js';
 import { esc, paint, head, mark, status, attempt, colorToken } from './ui.js';
-import { Shell } from './shell.js';
+import { Shell, Composer } from './shell.js';
 import { fmtBytes, fmtClock, plural, locale } from './format.js';
 
 // En inglés, pero con el día antes del mes y el reloj de 24 horas.
@@ -44,6 +44,8 @@ Icons.add({
   notepad: '<rect x="3.2" y="1.8" width="9.6" height="12.4" rx="1.6"/><path d="M5.6 5.4h4.8M5.6 8h4.8M5.6 10.6h2.8"/>',
   // Una laptop: la otra PC.
   pc: '<rect x="3" y="3" width="10" height="7.4" rx="1.3"/><path d="M1.8 13h12.4"/>',
+  // Un globo con dos renglones: el Chat.
+  chat: '<path d="M4 2.6h8a1.8 1.8 0 0 1 1.8 1.8v5a1.8 1.8 0 0 1-1.8 1.8H7.6l-3 2.6v-2.6H4a1.8 1.8 0 0 1-1.8-1.8v-5A1.8 1.8 0 0 1 4 2.6z"/><path d="M5.2 5.8h5.6M5.2 8.2h3.4"/>',
   // Radiación: el botón nuclear. Este va relleno, como los puntos macizos.
   nuke: ['', ' transform="rotate(120 8 8)"', ' transform="rotate(240 8 8)"']
     .map((t) => `<path fill="currentColor" stroke="none"${t} d="M6.6 5.57 5 2.81a6 6 0 0 1 6 0L9.4 5.57a2.8 2.8 0 0 0-2.8 0z"/>`).join('')
@@ -58,6 +60,9 @@ const S = {
   inbox: [],    // recibidas: { name, url, size, mtime, image } — la más nueva primero
   out: [],      // para el celu: { name, url, size, mtime, image, delivered }
   pc: { linked: false, name: '', status: 'buscando', items: [] },   // la otra PC
+  chat: { messages: [], old: false },   // los mensajes con ella, del más viejo al más nuevo
+  chatVer: 200,         // cuántos se dibujan; «Show earlier» suma más
+  chatFuera: new Set(),   // borrados que todavía se pueden deshacer
   url: '',
   qr: '',
   thumb: 220,   // px de las miniaturas; se cambia con el slider y queda en settings
@@ -326,6 +331,8 @@ const TOOLS = {
     <button class="op-btn op-btn--secondary op-btn--sm" id="note-copy"><i data-icon="copy"></i> Copy all</button>`,
   pc: () => `${iconBtn('btn-pc-add', 'plus', 'Add files')}${iconBtn('btn-pc-sweep', 'sweep', 'Clear finished')}`,
 };
+// El Chat no tiene carpeta: lo suyo va en ese lugar.
+const CHAT_TOOL = iconBtn('btn-chat-nuke', 'nuke', 'Delete all messages', 'ub-nuke');
 const CARPETA = {
   recibidas: 'Open the Received folder',
   celu: 'Open the Sent folder',
@@ -338,7 +345,7 @@ const CARPETA = {
 const tools = (v) => `<span class="op-celda op-celda--end ub-zona">${Object.keys(TOOLS).map((k) => (k === v
   ? `<span>${TOOLS[k]()}</span>`
   : `<span hidden inert aria-hidden="true">${TOOLS[k]().replace(/\sid="[^"]*"/g, '')}</span>`)).join('')}</span>`
-  + `${SEP}${iconBtn('btn-folder', 'folder', CARPETA[v])}`;
+  + (v === 'chat' ? CHAT_TOOL : `${SEP}${iconBtn('btn-folder', 'folder', CARPETA[v])}`);
 
 function view(v) {
   const list = VIEWS[v].list();
@@ -1085,7 +1092,8 @@ function limpiarNotepad() {
    arriba dice quién es y si está a mano, y abajo va la lista de lo mandado en
    esta corrida. Lo que manda ella entra en Recibidas. */
 
-const aPc = () => Router.name === 'pc' && S.pc.linked;
+// Lo que se arrastra o se pega con la otra PC (o su chat) a la vista va a ella.
+const aPc = () => (Router.name === 'pc' || Router.name === 'chat') && S.pc.linked;
 
 const PC_STATUS = {
   buscando: ['waiting', 'Looking for it'],
@@ -1271,7 +1279,7 @@ function wireVincular() {
 async function desvincularPc() {
   const ok = await confirmar({
     title: `Unlink ${S.pc.name}?`,
-    sub: 'The two PCs stop sending files to each other. Your phone stays paired.',
+    sub: 'The two PCs stop sending files and messages to each other. Your phone stays paired.',
     confirmLabel: 'Unlink',
     danger: true,
   });
@@ -1291,7 +1299,8 @@ function pcCambio(nuevo) {
   pcChrome();
   if (antes.linked !== nuevo.linked) {
     Toast.show({ title: nuevo.linked ? `Linked with ${nuevo.name}` : `${antes.name} unlinked`, icon: nuevo.linked ? 'check' : 'link', duration: 3200 });
-    if (Router.name === 'pc' || Router.name === 'recibidas') Router.refresh();
+    if (['pc', 'recibidas', 'chat'].includes(Router.name)) Router.refresh();
+    syncComposer();
     return;
   }
   if (Router.name !== 'pc') {
@@ -1310,6 +1319,258 @@ function pcCambio(nuevo) {
   if (box) syncEnvios(box);
   frase($('pc-status'), pcStatusHTML());
   if (antes.name !== nuevo.name) frase($('pc-name'), esc(nuevo.name));
+}
+
+/* ══ El Chat ═════════════════════════════════════════════════════════════════
+   Mensajes con la otra PC (chat.js en el main): notas, links, recordatorios.
+   El historial está en las dos. Lo mío va a la derecha y lo de ella a la
+   izquierda. Se escribe en el compositor de Opal, que se despliega solo en
+   esta vista y guarda lo que quedó a medio escribir. */
+
+const diaDe = (t) => {
+  const d = new Date(t);
+  const hoy = new Date();
+  const ayer = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - 1);
+  if (d.toDateString() === hoy.toDateString()) return 'Today';
+  if (d.toDateString() === ayer.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString(locale.tag, { weekday: 'long', day: 'numeric', month: 'long',
+    ...(d.getFullYear() === hoy.getFullYear() ? {} : { year: 'numeric' }) });
+};
+
+/* Los links del texto, sin el punto o el paréntesis que les quedó pegado. */
+function conLinks(text) {
+  let html = '';
+  let desde = 0;
+  for (const m of text.matchAll(/https?:\/\/[^\s<>"]+/gi)) {
+    let url = m[0].replace(/[.,;:!?'*]+$/, '');
+    while (url.endsWith(')') && url.split(')').length > url.split('(').length) url = url.slice(0, -1).replace(/[.,;:!?'*]+$/, '');
+    html += `${esc(text.slice(desde, m.index))}<a href="${esc(url)}" target="_blank" rel="noreferrer" draggable="false">${esc(url)}</a>`;
+    desde = m.index + url.length;
+  }
+  return html + esc(text.slice(desde));
+}
+
+const horaMsg = (t) => new Date(t).toLocaleTimeString(locale.tag, { hour: '2-digit', minute: '2-digit' });
+const msgEstado = (m) => {
+  if (!m.mine) return '';
+  if (m.state === 'delivered') return `${Icons.svg('check')}<span>Delivered</span>`;
+  if (m.state === 'unsent') return '<span>Not sent</span>';
+  return `${Icons.svg('clock')}<span>${S.chat.old ? `${esc(S.pc.name)} needs Umbral 1.2` : `Waiting for ${esc(S.pc.name || 'your other PC')}`}</span>`;
+};
+const msgBtn = (act, icon, tip) => `<button class="op-iconbtn op-iconbtn--sm${act === 'copy' ? ' op-iconswap' : ''}" data-msg="${act}" aria-label="${tip}" data-tip="${tip}">${Icons.svg(icon)}${act === 'copy' ? Icons.svg('check') : ''}</button>`;
+const msgHTML = (m) => `<div class="ub-msg${m.mine ? ' ub-msg--mio' : ''}">
+    <div class="ub-msg__text op-copyable">${conLinks(m.text)}</div>
+    <div class="ub-msg__pie"><span>${horaMsg(m.t)}</span><span class="ub-msg__estado">${msgEstado(m)}</span>
+      <span class="ub-msg__acts">${msgBtn('copy', 'copy', 'Copy')}${msgBtn('remove', 'trash', 'Delete on both PCs')}</span></div>
+  </div>`;
+
+const chatLista = () => S.chat.messages.filter((m) => !S.chatFuera.has(m.id));
+
+function chatItems() {
+  const out = [];
+  let dia = '';
+  const todos = chatLista();
+  if (todos.length > S.chatVer) out.push({ key: 'mas', html: '<div class="ub-dia"><button class="op-btn op-btn--ghost op-btn--sm" data-mas>Show earlier messages</button></div>' });
+  for (const m of todos.slice(-S.chatVer)) {
+    const d = new Date(m.t).toDateString();
+    if (d !== dia) { dia = d; out.push({ key: `d:${d}`, html: `<div class="ub-dia">${esc(diaDe(m.t))}</div>` }); }
+    out.push({ key: m.id, html: msgHTML(m), m });
+  }
+  return out;
+}
+
+const syncMsgs = (box, opts) => reconcile(box, chatItems(), { update: (el, it) => {
+  // De un mensaje solo cambia el estado; del cartel del día, la palabra (a medianoche).
+  if (it.m) swap(el.querySelector('.ub-msg__estado'), msgEstado(it.m), { relevo: true });
+  else if (it.key !== 'mas') swap(el, esc(diaDe(new Date(it.key.slice(2)).getTime())), { relevo: true });
+}, ...opts });
+
+const alFondo = (sc) => sc.scrollHeight - sc.scrollTop - sc.clientHeight < 40;
+
+function chatChrome() {
+  contador($('n-chat'), S.chat.messages.filter((m) => m.unread).length);
+  const nuke = $('btn-chat-nuke');
+  if (!nuke) return;
+  nuke.disabled = !chatLista().length;
+  nuke.dataset.tip = nuke.disabled ? 'Nothing to delete' : 'Delete all messages';
+}
+
+/* Leído es con la ventana al frente y el chat a la vista. */
+function leerChat() {
+  if (Router.name === 'chat' && document.hasFocus() && S.chat.messages.some((m) => m.unread)) api.chat.read().catch(() => {});
+}
+
+function syncComposer() {
+  const va = Router.name === 'chat' && S.pc.linked;
+  const input = $('composer-input');
+  if (va) input.placeholder = `Write to ${S.pc.name}`;
+  if (Shell.get().composer === va) return;
+  Shell.set({ composer: va });
+  if (va) input.focus({ preventScroll: true });
+}
+
+function viewChat() {
+  const hay = chatLista().length > 0;
+  paint(`${head({ title: 'Chat', sub: S.pc.linked ? `Messages with ${S.pc.name}` : 'Messages with your other PC', actions: tools('chat') })}${hay
+    ? '<div class="op-scroll op-grow ub-chat" id="chat-scroll"><div class="ub-chat__lista" id="chat-lista"></div></div>'
+    : `<div class="op-grow ub-pc__centro"><div class="op-empty ub-empty">${Icons.svg('chat')}
+        <div class="op-empty__title">${S.pc.linked ? 'No messages yet' : 'Link your other PC'}</div>
+        <div class="op-empty__text">${S.pc.linked
+          ? `Leave yourself a note, a link or a reminder. If ${esc(S.pc.name)} is off, it arrives when it's back on.`
+          : 'Once your two PCs are linked, you can send messages between them.'}</div>
+        ${S.pc.linked ? '' : '<button class="op-btn op-btn--secondary" id="chat-link">Link a PC</button>'}
+      </div></div>`}`);
+  wireHead('chat');
+  $('btn-chat-nuke').addEventListener('click', borrarChat);
+  $('chat-link')?.addEventListener('click', () => go('pc'));
+  leerChat();
+  const sc = $('chat-scroll');
+  if (!sc) return;
+  const box = $('chat-lista');
+  syncMsgs(box, { enter: false });
+
+  // Pegado al final mientras se mira el final: también cuando el compositor crece.
+  let pegado = true;
+  sc.scrollTop = sc.scrollHeight;
+  sc.addEventListener('scroll', () => { pegado = alFondo(sc); });
+  const ro = new ResizeObserver(() => { if (pegado) sc.scrollTop = sc.scrollHeight; });
+  ro.observe(sc);
+  Router.onLeave(() => ro.disconnect());
+
+  const msgDe = (n) => S.chat.messages.find((m) => m.id === n.closest?.('.ub-msg')?.dataset.key);
+  box.addEventListener('click', (e) => {
+    if (e.target.closest('[data-mas]')) {
+      // Lo que se estaba leyendo no se mueve: lo de antes entra arriba.
+      const abajo = sc.scrollHeight - sc.scrollTop;
+      S.chatVer += 200;
+      syncMsgs(box, { enter: false });
+      sc.scrollTop = sc.scrollHeight - abajo;
+      box.getAnimations({ subtree: true }).forEach((a) => a.finish());
+      return;
+    }
+    const b = e.target.closest('[data-msg]');
+    const m = b && msgDe(b);
+    if (!m) return;
+    if (b.dataset.msg === 'copy') copiarMsg(m, b); else borrarMsg(m);
+  });
+  box.addEventListener('contextmenu', (e) => {
+    const m = msgDe(e.target);
+    if (!m) return;
+    e.preventDefault();
+    const link = e.target.closest('a')?.href;
+    menuAt(e.clientX, e.clientY, [
+      ...(link ? [{ label: 'Copy link', icon: 'link', onSelect: () => api.copyText(link) }] : []),
+      { label: 'Copy', icon: 'copy', onSelect: () => copiarMsg(m) },
+      { sep: true },
+      { label: 'Delete on both PCs', icon: 'trash', danger: true, onSelect: () => borrarMsg(m) },
+    ]);
+  });
+}
+
+/* El propio botón dice que copió: un toast taparía lo que se está leyendo. */
+async function copiarMsg(m, b) {
+  const si = await attempt(() => api.copyText(m.text), { errorTitle: "Couldn't copy" });
+  if (!si) return;
+  if (!b) return Toast.show({ title: 'Copied to clipboard', icon: 'copy', duration: 2200 });
+  b.classList.add('is-b');
+  clearTimeout(b.__vuelve);
+  b.__vuelve = setTimeout(() => b.classList.remove('is-b'), 1400);
+}
+
+/* No pregunta: se puede deshacer mientras el aviso está a la vista (con el
+   mouse encima no se va), y recién cuando se va se borra de verdad, en las dos. */
+let borraTimer = 0;
+let borrando = null;   // el id del que todavía se puede deshacer
+function borrarYa() {
+  clearInterval(borraTimer);
+  borrando = null;
+  const ids = [...S.chatFuera];
+  if (ids.length) attempt(() => api.chat.remove(ids), { errorTitle: "Couldn't delete" });
+}
+function borrarMsg(m) {
+  borrarYa();   // el anterior ya no se deshace: su aviso se va con este
+  S.chatFuera.add(m.id);
+  borrando = m.id;
+  pintarChat();
+  $('composer-input').focus({ preventScroll: true });   // el botón que tenía el foco se fue con el mensaje
+  const t = Toast.show({ title: 'Message deleted', text: m.text.replace(/\s+/g, ' ').slice(0, 60), icon: 'trash', duration: 5200, action: { label: 'Undo', run: () => {
+    clearInterval(borraTimer);
+    S.chatFuera.delete(borrando);
+    borrando = null;
+    pintarChat();
+  } } });
+  borraTimer = setInterval(() => { if (!t.el.isConnected || t.el.dataset.state === 'closing') borrarYa(); }, 250);
+}
+
+async function borrarChat() {
+  const n = chatLista().length;
+  if (!n || !(await confirmar({
+    title: 'Delete all messages',
+    sub: `${plural(n, 'message', 'messages')} will be deleted on both PCs. This can't be undone.`,
+    confirmLabel: 'Delete',
+    danger: true,
+  }))) return;
+  clearInterval(borraTimer);
+  await attempt(() => api.chat.remove(S.chat.messages.map((m) => m.id)), { errorTitle: "Couldn't delete" });
+}
+
+function pintarChat({ bajar = false } = {}) {
+  chatChrome();
+  if (Router.name !== 'chat') return;
+  const sc = $('chat-scroll');
+  if (!!sc !== chatLista().length > 0) return Router.refresh();
+  if (!sc) return;
+  const estaba = alFondo(sc);
+  syncMsgs($('chat-lista'));
+  if (bajar || estaba) sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
+}
+
+function chatCambio(nuevo) {
+  const ultimo = S.chat.messages.at(-1)?.id;
+  S.chat = nuevo;
+  const estan = new Set(nuevo.messages.map((m) => m.id));
+  for (const id of S.chatFuera) if (!estan.has(id)) S.chatFuera.delete(id);
+  const u = nuevo.messages.at(-1);
+  pintarChat({ bajar: !!u?.mine && u.id !== ultimo });   // lo que escribo yo siempre se ve
+  leerChat();
+}
+
+/* Llegó algo con Umbral al frente. Si ya se está viendo, no hace falta decirlo. */
+function chatNuevo(ids, desde) {
+  const el = Router.name === 'chat' && document.querySelector(`#chat-lista > [data-key="${ids.at(-1)}"]`);
+  const sc = $('chat-scroll');
+  if (el && el.getBoundingClientRect().top < sc.getBoundingClientRect().bottom + el.offsetHeight + 40) return;
+  const ver = () => {
+    go('chat');
+    document.querySelector(`#chat-lista > [data-key="${ids.at(-1)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  };
+  const m = S.chat.messages.find((x) => x.id === ids.at(-1));
+  Toast.show({ title: `Message from ${desde}`, text: ids.length > 1 ? `${ids.length} new messages` : (m?.text || '').replace(/\s+/g, ' ').slice(0, 90),
+    icon: 'chat', duration: 5200, action: { label: 'Show', run: ver } });
+}
+
+async function mandarMsg(text) {
+  try { await api.chat.send(text); } catch (err) {
+    // Vuelve al campo: no se pierde lo escrito.
+    const input = $('composer-input');
+    if (!input.value) { input.value = text; input.dispatchEvent(new Event('input')); }
+    Toast.error("Couldn't send", err.message === 'too-long' ? 'A message can have up to 20,000 characters. Send it as a file.' : pcError(err.message));
+  }
+}
+
+function wireChat() {
+  Composer.init({ onSend: mandarMsg });
+  // Pegar una imagen o archivos copiados los manda; el texto se pega en el campo.
+  $('composer-input').addEventListener('paste', (e) => {
+    const tipos = [...(e.clipboardData?.types || [])];
+    if (!tipos.includes('Files') || tipos.includes('text/plain')) return;
+    e.preventDefault();
+    pegar();
+  });
+  window.addEventListener('focus', leerChat);
+  api.chat.onState(chatCambio);
+  api.chat.onNew(chatNuevo);
+  api.chat.onIr(() => go('chat'));
 }
 
 /* Lo que cambió en una vista: si es la que se ve, se pone al día en el lugar;
@@ -1368,7 +1629,8 @@ function wireChrome() {
   document.querySelectorAll('.op-navitem').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
 
   $('btn-qr').addEventListener('click', toggleQr);
-  api.onShortcut(() => { if (Router.name === 'notepad') $('note')?.focus({ preventScroll: true }); });
+  api.onShortcut(() => { if (Router.name === 'notepad') $('note')?.focus({ preventScroll: true });
+    else if (Router.name === 'chat') $('composer-input').focus({ preventScroll: true }); });
   $('file-pick').addEventListener('change', (e) => {
     const files = [...e.target.files];
     e.target.value = '';
@@ -1389,6 +1651,7 @@ function wireHead(v) {
   if ($('thumb-size')) wireSize();
   updateChrome();
   pcChrome();
+  chatChrome();
 }
 
 function quitarBajadas() {
@@ -1419,7 +1682,7 @@ function onKey(e) {
     buscar.ir(e.shiftKey ? -1 : 1);
     return;
   }
-  // Ctrl 1 a 4 van a cada vista, en el orden del rail. Sale del código
+  // Ctrl 1 a 5 van a cada vista, en el orden del rail. Sale del código
   // físico para que ande igual con el teclado numérico.
   if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) {
     const n = /^(?:Digit|Numpad)([1-9])$/.exec(e.code)?.[1];
@@ -1831,7 +2094,7 @@ async function boot() {
   Shell.init();               // dónde caen los toasts: la esquina de la hoja de la vista
   syncWindowColor();
   $('srv-mark').outerHTML = mark('running');
-  Router.define({ recibidas: () => view('recibidas'), celu: () => view('celu'), notepad: viewNotepad, pc: viewPc }, $('view'));
+  Router.define({ recibidas: () => view('recibidas'), celu: () => view('celu'), notepad: viewNotepad, pc: viewPc, chat: viewChat }, $('view'));
 
   let settings = {};
   try {
@@ -1843,6 +2106,7 @@ async function boot() {
     ]);
     S.notepad = nota?.text || '';
     S.pc = await api.pc.get();
+    S.chat = await api.chat.get();
     S.qr = await api.qr().catch(() => '');
   } catch (err) {
     console.error(err);
@@ -1856,7 +2120,8 @@ async function boot() {
   S.notepadLetra = Math.min(LETRA.max, Math.max(LETRA.min, Number(settings.notepadLetra ?? settings.borradorLetra) || LETRA.base));
   ponerLetra(S.notepadLetra);
   wireChrome();
-  Router.onChange(updateChrome);
+  wireChat();
+  Router.onChange(() => { updateChrome(); syncComposer(); });
   Router.go('recibidas');
   updateChrome();
   S.booting = false;

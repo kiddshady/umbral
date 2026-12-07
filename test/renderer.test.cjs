@@ -36,7 +36,7 @@ const ok = (n, c, x = '') => { if (c) { pass++; console.log(`  ok   ${n}`); } el
 const bail = (w, e) => { console.log(`ABORTADO ${w}`, e?.stack || e || ''); app.exit(3); };
 process.on('unhandledRejection', (e) => bail('rechazo', e));
 process.on('uncaughtException', (e) => bail('excepción', e));
-setTimeout(() => bail('timeout de 180s'), 180000);
+setTimeout(() => bail('timeout de 240s'), 240000);
 
 /* Un PNG de 4×3 de verdad (el servidor mira los magic bytes). */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAFklEQVR4nGNgYGD4z8DAwMDAwMDAAAAEcQEBVtl8zQAAAABJRU5ErkJggg==', 'base64');
@@ -59,6 +59,12 @@ function request(method, p, body, { sinLlave = false, type = 'image/png', extra 
     req.end();
   });
 }
+
+// Con la ventana tapada o la pantalla apagada Chromium deja de dibujar, y las
+// animaciones que el humo espera no terminan nunca.
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
 
 // El main real: servidor, IPC y la ventana, con lo de arriba en el entorno.
 require(path.join(ROOT, 'main.cjs'));
@@ -728,23 +734,23 @@ app.whenReady().then(async () => {
   ok('lo que escribe CC entra en el campo', rcc?.v === DE_CC, JSON.stringify(rcc));
   ok('y abajo dice que fue CC', /by Claude Code/.test(rcc?.info), rcc?.info);
 
-  for (const v of ['recibidas', 'celu', 'notepad', 'pc']) {
+  for (const v of ['recibidas', 'celu', 'notepad', 'pc', 'chat']) {
     await tap(`.op-navitem[data-view="${v}"]`);
     await sleep(700);
     const cortes = await js(AUDITAR_ANILLOS);
     ok(`${v}: ningún anillo de foco se corta ni roza un canto`, cortes.length === 0, '\n      ' + cortes.join('\n      '));
   }
 
-  // Ctrl 1 a 4: cada vista, también con el foco adentro del Notepad.
-  for (const [tecla, v] of [['1', 'recibidas'], ['2', 'celu'], ['3', 'notepad'], ['4', 'pc'], ['2', 'celu'], ['1', 'recibidas']]) {
+  // Ctrl 1 a 5: cada vista, también con el foco adentro del Notepad.
+  for (const [tecla, v] of [['1', 'recibidas'], ['2', 'celu'], ['3', 'notepad'], ['4', 'pc'], ['5', 'chat'], ['2', 'celu'], ['1', 'recibidas']]) {
     ctrl(tecla);
     await sleep(600);
     const vista = await js(`document.querySelector('.op-navitem.is-active')?.dataset.view`);
     ok(`Ctrl ${tecla} va a ${v}`, vista === v, String(vista));
   }
-  ctrl('5');
+  ctrl('6');
   await sleep(300);
-  ok('Ctrl 5 no hace nada', (await js(`document.querySelector('.op-navitem.is-active')?.dataset.view`)) === 'recibidas');
+  ok('Ctrl 6 no hace nada', (await js(`document.querySelector('.op-navitem.is-active')?.dataset.view`)) === 'recibidas');
 
   // /notepad del mod corre `Umbral.exe --notepad`: la ventana va al Notepad.
   app.emit('second-instance', {}, ['umbral.exe', '--notepad']);
@@ -773,18 +779,21 @@ app.whenReady().then(async () => {
   const { createUmbralServer, cleanName } = require(path.join(ROOT, 'server.js'));
   const { createEnlace } = require(path.join(ROOT, 'enlace.js'));
   const { createPairing } = require(path.join(ROOT, 'pairing.js'));
+  const { createChat } = require(path.join(ROOT, 'chat.js'));
   const foto = async (n) => { if (process.env.UMBRAL_FOTOS) fs.writeFileSync(path.join(process.env.UMBRAL_FOTOS, `${n}.png`), (await win.webContents.capturePage()).toPNG()); };
   const vistaPc = () => js(`document.getElementById('view').innerText`);
   const DIR2 = path.join(DIR, 'otra');
   fs.mkdirSync(path.join(DIR2, 'inbox'), { recursive: true });
   let puerto2 = 0; let datos2 = null;
+  const chat2 = await createChat({ load: async () => null, save: async () => {}, reintento: 400, respiro: 200 });
   const enlace2 = await createEnlace({ load: async () => null, save: async (d) => { datos2 = d; }, inboxDir: path.join(DIR2, 'inbox'),
     llegandoDir: path.join(DIR2, 'llegando'), port: () => puerto2, cleanName, nombre: 'LAPTOP', ips: () => ['127.0.0.1'],
-    buscarEn: () => [{ host: '127.0.0.1', port: PORT }] });
+    buscarEn: () => [{ host: '127.0.0.1', port: PORT }], chat: chat2 });
   const abrir2 = async () => createUmbralServer({ inboxDir: path.join(DIR2, 'inbox'), basePort: 4777, enlace: enlace2,
     pairing: await createPairing({ load: async () => null, save: async () => {} }) });
   let dos = await abrir2();
   puerto2 = dos.port;
+  chat2.conectar(enlace2);
   global.__umbralVecinos = [{ host: '127.0.0.1', port: puerto2 }];
 
   await tap('.op-navitem[data-view="pc"]');
@@ -885,12 +894,114 @@ app.whenReady().then(async () => {
   await sleep(900);
   ok('limpiar vacía la lista', /Nothing sent yet/.test(await vistaPc()));
 
+  console.log('\n7-quater. El Chat (1.2)');
+  const espera = async (fn, n = 60) => { for (let i = 0; i < n; i++) { if (await fn()) return true; await sleep(100); } return false; };
+  const textos2 = () => chat2.get().messages.map((m) => m.text);
+  const globos = () => js(`[...document.querySelectorAll('#chat-lista > .ub-msg:not([data-state=closing]) .ub-msg__text')].map((n) => n.textContent)`);
+  const alFondo = () => js(`(() => { const s = document.getElementById('chat-scroll'); return s.scrollHeight - s.scrollTop - s.clientHeight < 3; })()`);
+  const redactar = async (t) => { await js(`(() => { const i = document.getElementById('composer-input'); i.value = ${JSON.stringify(t)}; i.dispatchEvent(new Event('input')); i.focus(); })()`); };
+  ok('fuera del chat el compositor está plegado y sin foco', await js(`document.getElementById('composer').inert && document.querySelector('.op-composer__in').offsetHeight < 2`));
+
+  await chat2.mandar('acordate del cable');
+  ok('llega estando en otra vista: el rail lo cuenta', await espera(() => js(`document.getElementById('n-chat').textContent === '1'`)));
+  ok('y avisa, con el nombre de la otra', (await espera(() => global.__umbralAvisos?.length || js(`/Message from LAPTOP/.test(document.getElementById('op-layer').textContent)`))));
+  win.webContents.focus(); win.focus();
+  win.webContents.sendInputEvent({ type: 'keyDown', keyCode: '5', modifiers: ['control'] });
+  await sleep(900);
+  ok('Ctrl+5 va al Chat', /Messages with LAPTOP/.test(await vistaPc()) && (await globos()).join() === 'acordate del cable', await vistaPc());
+  ok('el compositor se desplegó, adentro de la ventana, y tiene el foco', dentro(await rect('.op-composer__box')) && await js(`document.activeElement.id === 'composer-input'`), JSON.stringify(await rect('.op-composer__box')));
+  await js(`document.hasFocus = () => true; window.dispatchEvent(new Event('focus'))`);
+  ok('al verlo queda leído', await espera(() => js(`document.getElementById('n-chat').textContent === ''`)));
+
+  await redactar('mirá https://example.com/a_(b)?x=1&y=2. <b>ojo</b>');
+  key('Return');
+  ok('Enter manda', await espera(() => textos2().length === 2) && textos2()[1].startsWith('mirá https'), textos2().join('|'));
+  ok('y vacía el campo', await js(`document.getElementById('composer-input').value === ''`));
+  ok('el HTML se ve como texto', (await globos())[1] === 'mirá https://example.com/a_(b)?x=1&y=2. <b>ojo</b>', (await globos()).join('|'));
+  ok('el estado pasa a entregado', await espera(() => js(`/Delivered/.test(document.querySelector('.ub-msg--mio .ub-msg__estado').textContent)`)));
+  await click('.ub-msg__text a');
+  ok('el link se abre afuera, sin el punto', await espera(() => global.__umbralLinks?.length) && global.__umbralLinks[0] === 'https://example.com/a_(b)?x=1&y=2', String(global.__umbralLinks));
+  await tap('.ub-msg--mio [data-msg="copy"]');
+  await sleep(300);
+  ok('copiar copia el mensaje entero y el botón lo dice', /^mirá https.*ojo<\/b>$/.test(global.__umbralCopiado) && await js(`document.querySelector('.ub-msg--mio [data-msg="copy"]').classList.contains('is-b')`));
+  await redactar('uno\ndos\ntres');
+  await sleep(400);
+  const altoCaja = (await rect('.op-composer__box')).h;
+  ok('el campo crece con los renglones y el chat sigue al final', altoCaja > 70 && await alFondo(), String(altoCaja));
+  await tap('.op-navitem[data-view="pc"]');
+  await sleep(700);
+  ok('al salir se pliega y deja de tomar el foco', await js(`document.getElementById('composer').inert && document.querySelector('.op-composer__in').offsetHeight < 2`));
+  await tap('.op-navitem[data-view="chat"]');
+  await sleep(700);
+  ok('y al volver está lo que se estaba escribiendo', await js(`document.getElementById('composer-input').value === 'uno\\ndos\\ntres'`));
+  await redactar('x'.repeat(20001));
+  key('Return');
+  await sleep(500);
+  ok('uno demasiado largo no se pierde', await js(`document.getElementById('composer-input').value.length === 20001 && /20,000/.test(document.getElementById('op-layer').textContent)`));
+  await redactar('');
+
+  await new Promise((r2) => { dos.server.close(r2); dos.server.closeAllConnections(); });
+  await redactar('para cuando la prendas');
+  key('Return');
+  await sleep(1500);
+  ok('con la otra apagada queda esperando y lo dice', /Waiting for LAPTOP/.test(await vistaPc()), await vistaPc());
+  await js(`document.querySelectorAll('.op-toast [data-close]').forEach((b) => b.click())`);
+  await js(`document.querySelectorAll('.ub-msg__acts')[1].style.opacity = 1`);
+  await sleep(500);
+  await foto('7-chat-esperando');
+  dos = await abrir2();
+  ok('se prende, y sale solo', await espera(() => textos2().includes('para cuando la prendas'), 100) && await espera(async () => !/Waiting/.test(await vistaPc())));
+
+  for (let i = 0; i < 25; i++) await chat2.mandar(`nota ${i}`);
+  await espera(async () => (await globos()).includes('nota 24'));
+  await sleep(900);
+  ok('con muchos, queda al final', await alFondo());
+  ok('el último no lo tapa el compositor', await js(`(() => { const u = [...document.querySelectorAll('.ub-msg')].at(-1).getBoundingClientRect(); return u.bottom <= document.querySelector('.op-composer__box').getBoundingClientRect().top; })()`));
+  await js(`document.getElementById('chat-scroll').scrollTop = 0`);
+  await sleep(200);
+  await chat2.mandar('llega mientras leo arriba');
+  await sleep(900);
+  ok('leyendo arriba, uno nuevo no mueve el lugar', await js(`document.getElementById('chat-scroll').scrollTop === 0`));
+  await redactar('mío');
+  key('Return');
+  await sleep(1200);
+  ok('pero lo que escribo yo se ve', await alFondo() && (await globos()).at(-1) === 'mío');
+  await foto('8-chat');
+
+  const ultimoBorrar = `document.querySelector('#chat-lista > .ub-msg:last-child [data-msg="remove"]').click()`;
+  await js(ultimoBorrar);
+  await sleep(500);
+  ok('borrar lo saca y allá todavía está', !(await globos()).includes('mío') && textos2().includes('mío'));
+  await foto('9-chat-borrado');
+  await js(`document.querySelector('.op-toast:not([data-state=closing]) .op-toast__action').click()`);
+  await sleep(700);
+  ok('deshacer lo devuelve', (await globos()).at(-1) === 'mío' && textos2().includes('mío'));
+  await js(ultimoBorrar);
+  ok('sin deshacer, se borra en las dos', await espera(() => !textos2().includes('mío'), 90));
+  ok('la pista de anillos sigue sana con el chat', (await js(AUDITAR_ANILLOS)).length === 0, JSON.stringify(await js(AUDITAR_ANILLOS)));
+  const vChat = await velo('chat');
+  ok('arrastrar un archivo al chat va a la otra PC', vChat === 'Drop to send to LAPTOP | chat', vChat);
+  ok('y en la bandeja del celu no aparece nada', (await enCelu()) === antesCelu);
+  await tap('#btn-chat-nuke');
+  await sleep(500);
+  await js(`[...document.querySelectorAll('.op-modal button')].find((b) => b.textContent.trim() === 'Delete').click()`);
+  ok('borrar todo vacía las dos', await espera(() => !textos2().length) && await espera(async () => /No messages yet/.test(await vistaPc())));
+  await sleep(500);
+  await foto('10-chat-vacio');
+  await tap('.op-navitem[data-view="pc"]');
+  await sleep(700);
+
   await tap('#pc-unlink');
   await sleep(500);
   await js(`[...document.querySelectorAll('.op-modal button')].find((b) => b.textContent.trim() === 'Unlink').click()`);
   await sleep(1500);
   ok('desvincular acá desvincula las dos', /Link your other PC/.test(await vistaPc()) && !datos2 && !fs.existsSync(path.join(DIR, 'enlace.json')), await vistaPc());
   ok('y el celu sigue vinculado', (await request('GET', '/out')).status === 200);
+  await tap('.op-navitem[data-view="chat"]');
+  await sleep(700);
+  ok('sin vincular, el Chat dice qué falta y no deja escribir', /Link your other PC/.test(await vistaPc()) && await js(`document.getElementById('composer').inert`));
+  await foto('11-chat-sin-vincular');
+  chat2.cerrar();
   dos.server.close();
 
   console.log('\n8. Consola');

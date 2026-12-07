@@ -13,6 +13,7 @@
 //   de mandar nada, la otra PC demuestra que es ella: firma un número al azar
 //   con la llave (GET /pc/hello). Recién ahí viajan la llave y el archivo.
 // · Se prefiere la red local; si no contesta, la dirección de Tailscale.
+// · El chat (chat.js) va por acá mismo: POST /pc/chat.
 // · Los archivos van del disco a la red y de la red al disco, sin pasar
 //   enteros por la memoria: no tienen el tope de 256 MB del celu.
 
@@ -25,6 +26,7 @@ const crypto = require('crypto');
 const { pipeline } = require('stream/promises');
 const { Transform } = require('stream');
 const { createPairing } = require('./pairing');
+const { MAX_CUERPO } = require('./chat');
 
 const QUIETO_MS = 60 * 1000;          // sin un byte en este rato, la transferencia se da por cortada
 const AIRE = 200 * 1024 * 1024;       // lo que tiene que sobrar en el disco de allá
@@ -123,11 +125,11 @@ async function ponerNombre(tmp, dir, wanted) {
  * escribe lo que está llegando, en el mismo disco que `inboxDir`.
  * `port()`: el puerto de esta PC. `onChange()`: cambió algo que se ve.
  * `onFile(name, desde)`: llegó un archivo. `buscarEn()`, `ips()` y `nombre`
- * son inyectables para los tests.
+ * son inyectables para los tests. `chat`: el de chat.js, si lo hay.
  */
 async function createEnlace({ load, save, inboxDir, llegandoDir, port, cleanName, onChange, onFile,
   puertoBusqueda = 4747, buscarEn = () => vecinos().map((host) => ({ host, port: puertoBusqueda })),
-  ips = misIps, nombre = os.hostname() }) {
+  ips = misIps, nombre = os.hostname(), chat = null }) {
   // El código es el mismo mecanismo que el del celu, en una instancia propia:
   // el código del celu no sirve acá, ni al revés.
   const codigo = await createPairing({ load: async () => null, save: async () => {} });
@@ -191,7 +193,9 @@ async function createEnlace({ load, save, inboxDir, llegandoDir, port, cleanName
       }, { basta: 1 });
       if (r[0]) { host = r[0].host; puerto = r[0].port; }
     }
-    if (otra !== con) throw new Falla('not-linked');   // se desvinculó en el medio
+    // ¿Sigue siendo el mismo vínculo? Por la llave: las direcciones pueden cambiar en el medio.
+    const otroVinculo = () => otra?.sale !== con.sale;
+    if (otroVinculo()) throw new Falla('not-linked');
     if (!host) {
       ponerEstado(cambiada ? 'desvinculada' : 'lejos');
       throw new Falla(cambiada ? 'unlinked' : 'offline');
@@ -199,7 +203,7 @@ async function createEnlace({ load, save, inboxDir, llegandoDir, port, cleanName
 
     // Ya demostró ser ella: se le preguntan sus direcciones de hoy.
     const r = await pedir(host, puerto, 'GET', '/pc/state', { llave: con.sale, ms: 4000 }).catch(() => null);
-    if (otra !== con) throw new Falla('not-linked');
+    if (otroVinculo()) throw new Falla('not-linked');
     if (!r || r.status !== 200) { ponerEstado('lejos'); throw new Falla('offline'); }
     const hosts = limpiarHosts([...(r.json.hosts || []), host]);
     const datos = { ...con, name: String(r.json.name || con.name).slice(0, 60), hosts, port: puerto };
@@ -211,6 +215,16 @@ async function createEnlace({ load, save, inboxDir, llegandoDir, port, cleanName
     }
     ponerEstado('conectada');
     return { host, port: puerto, free: Number(r.json.free) || null };
+  }
+
+  /* Un pedido para la otra PC, ya encontrada. Lo usa el chat. */
+  async function pedirle(ruta, body, { aFondo = false } = {}) {
+    const d = await ubicar({ aFondo });
+    if (!otra) throw new Falla('not-linked');
+    const r = await pedir(d.host, d.port, 'POST', ruta, { llave: otra.sale, body, ms: 20000 })
+      .catch(() => { throw new Falla('offline'); });
+    if (r.status !== 200) throw new Falla({ 401: 'unlinked', 404: 'old' }[r.status] || 'failed');
+    return r.json;
   }
 
   let revisando = null;
@@ -260,6 +274,7 @@ async function createEnlace({ load, save, inboxDir, llegandoDir, port, cleanName
     estado = 'conectada';
     await guardar({ name: String(r.json.name || pc.host).slice(0, 60), port: pc.port, entra, sale: r.json.key,
       hosts: limpiarHosts([pc.host, ...(r.json.hosts || [])]) });
+    await chat?.vincular(otra.name);
     return { name: otra.name };
   }
 
@@ -385,12 +400,12 @@ async function createEnlace({ load, save, inboxDir, llegandoDir, port, cleanName
     res.end(JSON.stringify(obj));
   };
 
-  async function leerJson(req) {
+  async function leerJson(req, max = MAX_JSON) {
     const partes = [];
     let total = 0;
     for await (const c of req) {
       total += c.length;
-      if (total > MAX_JSON) throw new Falla('too-big');
+      if (total > max) throw new Falla('too-big');
       partes.push(c);
     }
     try { return JSON.parse(Buffer.concat(partes).toString('utf8')) || {}; } catch { return {}; }
@@ -445,13 +460,27 @@ async function createEnlace({ load, save, inboxDir, llegandoDir, port, cleanName
       estado = 'conectada';
       await guardar({ name: String(b.name || desde).slice(0, 60), port: limpiarPuerto(b.port), entra, sale: b.key,
         hosts: limpiarHosts([desde, ...(Array.isArray(b.hosts) ? b.hosts : [])]) });
-      return json(res, 200, { ok: true, key: entra, name: nombre, hosts: ips() });
+      json(res, 200, { ok: true, key: entra, name: nombre, hosts: ips() });
+      return chat?.vincular(otra.name);
     }
 
     // De acá para abajo, solo la PC vinculada.
     const m = /^Bearer\s+(\S+)/i.exec(req.headers.authorization || '');
     if (!otra || !igual(m?.[1], otra.entra)) return json(res, 401, { ok: false, error: 'unauthorized' });
 
+    // Está prendida, y en esta dirección: si tiene mensajes esperando, salen.
+    const aca = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    if (IPV4.test(aca) && !otra.hosts.includes(aca)) await guardar({ ...otra, hosts: limpiarHosts([aca, ...otra.hosts]) });
+    if (p !== '/pc/unlink') chat?.despertar();
+
+    if (req.method === 'POST' && p === '/pc/chat' && chat) {
+      const de = otra.name;
+      const b = await leerJson(req, MAX_CUERPO);
+      // Un cuerpo roto no se contesta con un «ok»: allá lo darían por entregado.
+      if (!Array.isArray(b.send)) return json(res, 400, { ok: false, error: 'bad-body' });
+      await chat.recibir(b, de);
+      return json(res, 200, { ok: true });
+    }
     if (req.method === 'GET' && p === '/pc/state') return json(res, 200, { ok: true, name: nombre, hosts: ips(), free: await espacio() });
     if (req.method === 'POST' && p === '/pc/drop') return recibir(req, res);
     if (req.method === 'POST' && p === '/pc/unlink') {
@@ -467,6 +496,7 @@ async function createEnlace({ load, save, inboxDir, llegandoDir, port, cleanName
     get: () => ({ linked: !!otra, name: otra?.name || '', status: estado, items: envios.map(ver) }),
     mostrarCodigo, cancelarCodigo, vincular, desvincular, revisar,
     agregar, cancelar, reintentar, quitar,
+    pedir: pedirle, vinculada: () => !!otra,   // para chat.conectar(), con el servidor ya escuchando
     ocupado: () => envios.some(activo),
   };
 }

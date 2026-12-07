@@ -29,7 +29,7 @@
                writeImage/readImage/readBuffer. Imágenes con ClipboardItem.
    ═══════════════════════════════════════════════════════════════════════════ */
 
-const { app, BrowserWindow, screen, ipcMain, Tray, Menu, shell, clipboard, ClipboardItem, nativeImage, dialog, globalShortcut } = require('electron');
+const { app, BrowserWindow, screen, ipcMain, Tray, Menu, shell, clipboard, ClipboardItem, nativeImage, dialog, globalShortcut, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
@@ -41,6 +41,7 @@ const { createUmbralServer, cleanName } = require('./server');
 const { createOutbox } = require('./outbox');
 const { createPairing } = require('./pairing');
 const { createEnlace } = require('./enlace');
+const { createChat } = require('./chat');
 const { createNotepad, migrate: migrateNotepad } = require('./notepad');
 const updater = require('./updater');
 
@@ -72,6 +73,7 @@ let quitting = false; // true solo cuando el usuario sale de verdad (tray → Sa
 let serverInfo = { ip: null, port: null, url: null };
 let pairing = null;   // la llave del servidor y el código de vinculación (pairing.js)
 let enlace = null;    // la otra PC: un puente aparte del celu, con sus llaves (enlace.js)
+let chat = null;      // los mensajes con la otra PC, por ese mismo puente (chat.js)
 
 /* Al iniciar sesión, Windows la abre con --oculta: el servidor arranca y la
    ventana espera en el tray hasta que Fran la llame. */
@@ -81,6 +83,10 @@ const START_HIDDEN = process.argv.includes('--oculta');
 // con la Umbral instalada y el `npm start` se cierra solo apenas arranca.
 if (process.env.UMBRAL_DATA) app.setPath('userData', path.join(process.env.UMBRAL_DATA, 'userdata'));
 else if (!app.isPackaged) app.setPath('userData', path.join(__dirname, '.devdata'));
+
+// Sin esto Windows no muestra los avisos. Es el mismo id del acceso directo
+// que crea el instalador (build.appId).
+if (app.isPackaged) app.setAppUserModelId('com.umbra.umbral');
 
 // Los ajustes y el estado de la ventana: dev → data/, empaquetada → userData.
 const store = require('./src/store.cjs');
@@ -225,6 +231,30 @@ function ensureSendToPc() {
     console.log('[umbral] no se pudo tocar el acceso a la otra PC:', err.message);
   }
 }
+
+// ---------------------------------------------------------------------------
+// El chat con la otra PC (chat.js)
+// ---------------------------------------------------------------------------
+
+/* Con Umbral al frente lo dice la ventana; si no, Windows. Va un aviso a la
+   vez: el nuevo reemplaza al anterior, y leer el chat lo retira. */
+let aviso = null;
+function avisarMensajes(nuevos, desde) {
+  if (mainWindow?.isFocused()) return sendWin('chat:new', nuevos.map((m) => m.id), desde);
+  const body = nuevos.length === 1 ? nuevos[0].text.slice(0, 300) : `${nuevos.length} new messages`;
+  if (SMOKE) { (global.__umbralAvisos ??= []).push({ title: desde, body }); return; }
+  if (!Notification.isSupported()) return;
+  aviso?.close();
+  aviso = new Notification({ title: desde, body });   // la referencia lo mantiene vivo para el click
+  aviso.on('click', () => { showMain(); sendWin('ir:chat'); });
+  aviso.show();
+}
+
+const abrirLink = (url) => {
+  if (!/^https?:\/\//i.test(url)) return;
+  if (SMOKE) { (global.__umbralLinks ??= []).push(url); return; }
+  shell.openExternal(url);
+};
 
 // Miniaturas para el celu: una foto de 12 MP pesa 4 MB y la grilla muestra
 // decenas. nativeImage entiende PNG/JPEG/BMP; lo demás se sirve original.
@@ -467,7 +497,7 @@ function createWindow(state) {
 
   // Nada de navegación fuera de la app; los links externos van al navegador.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    abrirLink(url);
     return { action: 'deny' };
   });
   mainWindow.webContents.on('will-navigate', (e) => e.preventDefault());
@@ -773,6 +803,11 @@ ipcMain.handle('pc:cancel', (_e, id) => enlace.cancelar(id));
 ipcMain.handle('pc:retry', (_e, id) => enlace.reintentar(id));
 ipcMain.handle('pc:remove', (_e, id) => enlace.quitar(id));
 
+ipcMain.handle('chat:get', () => chat.get());
+ipcMain.handle('chat:send', pcCall((text) => chat.mandar(text)));
+ipcMain.handle('chat:remove', pcCall((ids) => chat.borrar(ids)));
+ipcMain.handle('chat:read', pcCall(() => { aviso?.close(); aviso = null; return chat.leer(); }));
+
 ipcMain.handle('notepad:get', () => notepad.get());
 ipcMain.handle('notepad:set', (_e, text) => notepad.set(text, { desde: 'pc' }));
 
@@ -841,6 +876,15 @@ app.whenReady().then(async () => {
     save: (llave) => vinculo.write({ llave }),
   });
 
+  const chatDoc = store.doc('chat', null);
+  chat = await createChat({
+    load: () => chatDoc.read(),
+    save: (datos) => chatDoc.write(datos),
+    onChange: () => sendWin('chat:state', chat.get()),
+    onMessages: avisarMensajes,
+    ...(SMOKE ? { reintento: 500 } : {}),
+  });
+
   const enlaceDoc = store.doc('enlace', null);
   enlace = await createEnlace({
     load: () => enlaceDoc.read(),
@@ -849,6 +893,7 @@ app.whenReady().then(async () => {
     llegandoDir: path.join(dataDir, 'llegando'),
     port: () => serverInfo.port,
     cleanName,
+    chat,
     onChange: avisarPc,
     onFile: async (name, desde) => {
       const meta = await inboxMeta(name).catch(() => null);
@@ -876,6 +921,7 @@ app.whenReady().then(async () => {
   });
   const ip = lanIp();
   serverInfo = { ip, port, url: `http://${ip}:${port}` };
+  chat.conectar(enlace);   // con el servidor ya escuchando: la otra puede contestar enseguida
   console.log(`[umbral] escuchando en ${serverInfo.url} — inbox: ${inboxDir}`);
 
   createWindow(await loadWindowState());

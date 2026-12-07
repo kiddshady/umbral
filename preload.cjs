@@ -111,6 +111,16 @@ contextBridge.exposeInMainWorld('umbral', {
     onState: (cb) => on('pc:state', cb),
     onIr: (cb) => on('ir:pc', cb),
   },
+  // Los mensajes con la otra PC (chat.js), por el mismo puente.
+  chat: {
+    get: () => ipcRenderer.invoke('chat:get'),
+    send: (text) => call('chat:send', text),
+    remove: (ids) => call('chat:remove', ids),
+    read: () => call('chat:read'),
+    onState: (cb) => on('chat:state', cb),
+    onNew: (cb) => on('chat:new', cb),
+    onIr: (cb) => on('ir:chat', cb),
+  },
   // El Notepad: vive en notepad.txt (main) y lo cambian también el celu y CC.
   notepad: {
     get: () => ipcRenderer.invoke('notepad:get'),
