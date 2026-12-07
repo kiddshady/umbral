@@ -95,6 +95,22 @@ contextBridge.exposeInMainWorld('umbral', {
     open: () => ipcRenderer.invoke('update:open'),
     onState: (cb) => on('update:state', cb),
   },
+  // La otra PC: un puente aparte del celu (enlace.js).
+  pc: {
+    get: () => ipcRenderer.invoke('pc:get'),
+    check: () => ipcRenderer.invoke('pc:check'),
+    code: () => ipcRenderer.invoke('pc:code'),
+    cancelCode: () => ipcRenderer.invoke('pc:code-cancel'),
+    link: (code) => ipcRenderer.invoke('pc:link', code),
+    unlink: () => call('pc:unlink'),
+    addFiles: (files) => call('pc:add', [...files].map((f) => webUtils.getPathForFile(f))),
+    paste: () => call('pc:paste'),
+    cancel: (id) => ipcRenderer.invoke('pc:cancel', id),
+    retry: (id) => ipcRenderer.invoke('pc:retry', id),
+    remove: (id) => ipcRenderer.invoke('pc:remove', id),
+    onState: (cb) => on('pc:state', cb),
+    onIr: (cb) => on('ir:pc', cb),
+  },
   // El Notepad: vive en notepad.txt (main) y lo cambian también el celu y CC.
   notepad: {
     get: () => ipcRenderer.invoke('notepad:get'),

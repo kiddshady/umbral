@@ -36,7 +36,7 @@ const ok = (n, c, x = '') => { if (c) { pass++; console.log(`  ok   ${n}`); } el
 const bail = (w, e) => { console.log(`ABORTADO ${w}`, e?.stack || e || ''); app.exit(3); };
 process.on('unhandledRejection', (e) => bail('rechazo', e));
 process.on('uncaughtException', (e) => bail('excepción', e));
-setTimeout(() => bail('timeout de 120s'), 120000);
+setTimeout(() => bail('timeout de 180s'), 180000);
 
 /* Un PNG de 4×3 de verdad (el servidor mira los magic bytes). */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAFklEQVR4nGNgYGD4z8DAwMDAwMDAAAAEcQEBVtl8zQAAAABJRU5ErkJggg==', 'base64');
@@ -728,23 +728,23 @@ app.whenReady().then(async () => {
   ok('lo que escribe CC entra en el campo', rcc?.v === DE_CC, JSON.stringify(rcc));
   ok('y abajo dice que fue CC', /by Claude Code/.test(rcc?.info), rcc?.info);
 
-  for (const v of ['recibidas', 'celu', 'notepad']) {
+  for (const v of ['recibidas', 'celu', 'notepad', 'pc']) {
     await tap(`.op-navitem[data-view="${v}"]`);
     await sleep(700);
     const cortes = await js(AUDITAR_ANILLOS);
     ok(`${v}: ningún anillo de foco se corta ni roza un canto`, cortes.length === 0, '\n      ' + cortes.join('\n      '));
   }
 
-  // Ctrl 1, 2 y 3: cada vista, también con el foco adentro del Notepad.
-  for (const [tecla, v] of [['1', 'recibidas'], ['2', 'celu'], ['3', 'notepad'], ['2', 'celu'], ['1', 'recibidas']]) {
+  // Ctrl 1 a 4: cada vista, también con el foco adentro del Notepad.
+  for (const [tecla, v] of [['1', 'recibidas'], ['2', 'celu'], ['3', 'notepad'], ['4', 'pc'], ['2', 'celu'], ['1', 'recibidas']]) {
     ctrl(tecla);
     await sleep(600);
     const vista = await js(`document.querySelector('.op-navitem.is-active')?.dataset.view`);
     ok(`Ctrl ${tecla} va a ${v}`, vista === v, String(vista));
   }
-  ctrl('4');
+  ctrl('5');
   await sleep(300);
-  ok('Ctrl 4 no hace nada', (await js(`document.querySelector('.op-navitem.is-active')?.dataset.view`)) === 'recibidas');
+  ok('Ctrl 5 no hace nada', (await js(`document.querySelector('.op-navitem.is-active')?.dataset.view`)) === 'recibidas');
 
   // /notepad del mod corre `Umbral.exe --notepad`: la ventana va al Notepad.
   app.emit('second-instance', {}, ['umbral.exe', '--notepad']);
@@ -755,18 +755,143 @@ app.whenReady().then(async () => {
      vistas, y lo que Recibidas y Para el celu comparten (el tamaño y la purga)
      también. Antes la carpeta cambiaba de punta al ir y volver del Notepad. */
   const casillas = {};
-  for (const v of ['recibidas', 'celu', 'notepad']) {
+  for (const v of ['pc', 'recibidas', 'celu', 'notepad']) {
     await tap(`.op-navitem[data-view="${v}"]`);
     await sleep(700);
     casillas[v] = await js(`(() => { const r = (id) => { const e = document.getElementById(id); if (!e) return null; const b = e.getBoundingClientRect(); return [Math.round(b.left * 10) / 10, Math.round(b.top * 10) / 10]; };
       return { carpeta: r('btn-folder'), tamano: r('thumb-size'), purga: r('btn-nuke') }; })()`);
   }
   const igual = (a, b) => a && b && a[0] === b[0] && a[1] === b[1];
-  ok('la carpeta queda en el mismo lugar en las tres vistas',
-    igual(casillas.recibidas.carpeta, casillas.celu.carpeta) && igual(casillas.celu.carpeta, casillas.notepad.carpeta), JSON.stringify(casillas));
+  ok('la carpeta queda en el mismo lugar en las cuatro vistas',
+    igual(casillas.pc.carpeta, casillas.celu.carpeta) && igual(casillas.recibidas.carpeta, casillas.celu.carpeta) && igual(casillas.celu.carpeta, casillas.notepad.carpeta), JSON.stringify(casillas));
   ok('el tamaño y la purga, en el mismo lugar en Recibidas y Para el celu',
     igual(casillas.recibidas.tamano, casillas.celu.tamano) && igual(casillas.recibidas.purga, casillas.celu.purga), JSON.stringify(casillas));
   ok('…con el foco en el campo', await js(`document.activeElement?.id === 'note'`));
+
+  console.log('\n7-ter. La otra PC (1.1)');
+  /* Una segunda Umbral de verdad (servidor y enlace) en el mismo proceso. */
+  const { createUmbralServer, cleanName } = require(path.join(ROOT, 'server.js'));
+  const { createEnlace } = require(path.join(ROOT, 'enlace.js'));
+  const { createPairing } = require(path.join(ROOT, 'pairing.js'));
+  const foto = async (n) => { if (process.env.UMBRAL_FOTOS) fs.writeFileSync(path.join(process.env.UMBRAL_FOTOS, `${n}.png`), (await win.webContents.capturePage()).toPNG()); };
+  const vistaPc = () => js(`document.getElementById('view').innerText`);
+  const DIR2 = path.join(DIR, 'otra');
+  fs.mkdirSync(path.join(DIR2, 'inbox'), { recursive: true });
+  let puerto2 = 0; let datos2 = null;
+  const enlace2 = await createEnlace({ load: async () => null, save: async (d) => { datos2 = d; }, inboxDir: path.join(DIR2, 'inbox'),
+    llegandoDir: path.join(DIR2, 'llegando'), port: () => puerto2, cleanName, nombre: 'LAPTOP', ips: () => ['127.0.0.1'],
+    buscarEn: () => [{ host: '127.0.0.1', port: PORT }] });
+  const abrir2 = async () => createUmbralServer({ inboxDir: path.join(DIR2, 'inbox'), basePort: 4777, enlace: enlace2,
+    pairing: await createPairing({ load: async () => null, save: async () => {} }) });
+  let dos = await abrir2();
+  puerto2 = dos.port;
+  global.__umbralVecinos = [{ host: '127.0.0.1', port: puerto2 }];
+
+  await tap('.op-navitem[data-view="pc"]');
+  await sleep(700);
+  ok('sin vincular, la vista dice cómo', /Link your other PC/.test(await vistaPc()));
+  ok('y agregar está apagado y dice por qué', await js(`(() => { const b = document.getElementById('btn-pc-add'); return b.disabled && /link your other PC first/.test(b.dataset.tip); })()`));
+  await foto('1-vincular');
+  await tap('[data-pc="enter"]');
+  await sleep(400);
+  ok('el campo del código toma el foco', await js(`document.activeElement?.id === 'pc-input'`));
+  const ponerCodigo = (c) => js(`(() => { const i = document.getElementById('pc-input'); i.value = ${JSON.stringify(c)}; document.getElementById('pc-go').click(); })()`);
+  await ponerCodigo('123456');
+  await sleep(900);
+  ok('si nadie muestra código, lo dice', /No PC showing a code/.test(await vistaPc()), await vistaPc());
+  await foto('2-codigo-error');
+  ok('el cartel cae adentro de la ventana', dentro(await rect('#pc-form')), JSON.stringify(await rect('#pc-form')));
+  await tap('#pc-form [data-pc="back"]');
+  await sleep(300);
+  await tap('[data-pc="show"]');
+  await sleep(500);
+  const codPc = (await js(`document.getElementById('pc-code').textContent`)).replace(/\D/g, '');
+  ok('muestra un código de 6 dígitos con su vencimiento', /^\d{6}$/.test(codPc) && /Expires in/.test(await js(`document.getElementById('pc-left').textContent`)));
+  await foto('3-codigo');
+  await tap('.op-navitem[data-view="celu"]');
+  await sleep(600);
+  ok('al irse de la vista el código deja de servir', (await enlace2.vincular(codPc).then(() => 'ok', (e) => e.code)) === 'not-found' && !datos2);
+  await tap('.op-navitem[data-view="pc"]');
+  await sleep(700);
+  await tap('[data-pc="enter"]');
+  await sleep(300);
+  await ponerCodigo(enlace2.mostrarCodigo().code);
+  await sleep(1500);
+  ok('con el código quedan vinculadas y la vista cambia', /LAPTOP/.test(await vistaPc()) && /Connected/.test(await vistaPc()) && !!datos2, await vistaPc());
+  ok('las llaves van a su propio archivo y la del celu no cambió', fs.existsSync(path.join(DIR, 'enlace.json')) && (await request('GET', '/out')).status === 200);
+  await foto('4-vinculada');
+
+  const enCelu = async () => JSON.parse((await request('GET', '/out')).body).items.length;
+  const antesCelu = await enCelu();
+  const paraPc = path.join(DIR, 'apunte ñ.pdf');
+  fs.writeFileSync(paraPc, 'hola laptop');
+  app.emit('second-instance', {}, ['umbral.exe', '--pc', paraPc]);   // «Enviar a → Umbral (other PC)»
+  await sleep(1500);
+  ok('--pc manda el archivo', fs.existsSync(path.join(DIR2, 'inbox', 'apunte ñ.pdf')) && /Sent at/.test(await vistaPc()), await vistaPc());
+  ok('y en la bandeja del celu no aparece', (await enCelu()) === antesCelu);
+
+  const velo = async (v) => {
+    await tap(`.op-navitem[data-view="${v}"]`);
+    await sleep(600);
+    const t = await js(`(() => { const dt = new DataTransfer(); dt.items.add(new File(['x'], 'x.txt'));
+      document.body.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      const t = document.querySelector('.ub-veil__title')?.textContent;
+      document.body.dispatchEvent(new DragEvent('dragleave', { bubbles: true, cancelable: true, dataTransfer: dt })); return t; })()`);
+    await sleep(600);
+    return [t, await js(`document.querySelector('.op-navitem.is-active').dataset.view`)].join(' | ');
+  };
+  const vPc = await velo('pc');
+  ok('arrastrar con la otra PC a la vista va a ella', vPc === 'Drop to send to LAPTOP | pc', vPc);
+  const vCelu = await velo('recibidas');
+  ok('arrastrar desde Recibidas sigue yendo al celu', vCelu === 'Drop to send to your phone | celu', vCelu);
+
+  const deAlla = path.join(DIR2, 'de allá.txt');
+  fs.writeFileSync(deAlla, 'hola');
+  enlace2.agregar([{ name: 'de allá.txt', size: 4, src: deAlla }]);
+  await tap('.op-navitem[data-view="recibidas"]');
+  await sleep(1300);
+  ok('lo que manda ella entra en Recibidas', await js(`[...document.querySelectorAll('#grid .ub-file__name')].some((n) => n.textContent === 'de allá.txt')`));
+  ok('y el aviso dice de quién', await js(`[...document.querySelectorAll('.op-toast')].some((t) => /received from LAPTOP/.test(t.textContent))`));
+
+  await new Promise((r2) => { dos.server.close(r2); dos.server.closeAllConnections(); });
+  const pesado = path.join(DIR, 'pesado.bin');
+  fs.writeFileSync(pesado, Buffer.alloc(1024));
+  app.emit('second-instance', {}, ['umbral.exe', '--pc', pesado]);
+  for (let i = 0; i < 60 && !/isn't reachable/.test(await vistaPc()); i++) await sleep(150);
+  await sleep(400);
+  ok('apagada: el envío falla, lo dice y deja reintentar', /isn't reachable/.test(await vistaPc()) && /Not reachable right now/.test(await vistaPc()) && await js(`!!document.querySelector('[data-envio="retry"]')`), await vistaPc());
+  ok('la pista de anillos sigue sana con la lista', (await js(AUDITAR_ANILLOS)).length === 0, JSON.stringify(await js(AUDITAR_ANILLOS)));
+  await foto('5-lista');
+  dos = await abrir2();
+  await tap('[data-envio="retry"]');
+  for (let i = 0; i < 40 && !fs.existsSync(path.join(DIR2, 'inbox', 'pesado.bin')); i++) await sleep(150);
+  await sleep(700);
+  ok('vuelve, y Retry lo manda', fs.existsSync(path.join(DIR2, 'inbox', 'pesado.bin')) && /Connected/.test(await vistaPc()), await vistaPc());
+  const grande = path.join(DIR, 'video largo.mp4');
+  fs.writeFileSync(grande, Buffer.alloc(700 << 20));
+  app.emit('second-instance', {}, ['umbral.exe', '--pc', grande]);
+  let visto = null;
+  for (let i = 0; i < 100 && !visto; i++) {
+    visto = await js(`(() => { const e = document.querySelector('.ub-envio[data-estado="sending"]'); const t = e?.querySelector('.ub-envio__sub').textContent || '';
+      return / of /.test(t) && parseFloat(e.querySelector('.op-meter__fill').style.getPropertyValue('--op-pct')) > 5 ? { t, n: document.getElementById('n-pc').textContent } : null; })()`);
+    if (!visto) await sleep(20);
+  }
+  await foto('6-mandando');
+  ok('un archivo pesado muestra su avance y el rail lo cuenta', !!visto && visto.n === '1', JSON.stringify(visto));
+  for (let i = 0; i < 200 && await js(`!!document.querySelector('.ub-envio[data-estado="sending"]')`); i++) await sleep(100);
+  await sleep(500);
+  ok('y llega entero', fs.statSync(path.join(DIR2, 'inbox', 'video largo.mp4'), { throwIfNoEntry: false })?.size === 700 << 20);
+  await tap('#btn-pc-sweep');
+  await sleep(900);
+  ok('limpiar vacía la lista', /Nothing sent yet/.test(await vistaPc()));
+
+  await tap('#pc-unlink');
+  await sleep(500);
+  await js(`[...document.querySelectorAll('.op-modal button')].find((b) => b.textContent.trim() === 'Unlink').click()`);
+  await sleep(1500);
+  ok('desvincular acá desvincula las dos', /Link your other PC/.test(await vistaPc()) && !datos2 && !fs.existsSync(path.join(DIR, 'enlace.json')), await vistaPc());
+  ok('y el celu sigue vinculado', (await request('GET', '/out')).status === 200);
+  dos.server.close();
 
   console.log('\n8. Consola');
   ok('sin errores ni advertencias del renderer', errores.length === 0, '\n      ' + errores.join('\n      '));

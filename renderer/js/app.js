@@ -1,8 +1,8 @@
 /* ═══════════════════════════════════════════════════════════════════════════
    UMBRAL — renderer
-   Tres vistas en el rail: Recibidas (teléfono → PC), Para el celu (PC →
-   teléfono) y el Notepad, un texto de paso que comparten la PC, el celu y
-   CC. Las piezas son de Opal (desde la 0.13; antes, de Onyx): el router hace
+   Cuatro vistas en el rail: Recibidas (teléfono → PC), Para el celu (PC →
+   teléfono), el Notepad, un texto de paso que comparten la PC, el celu y CC,
+   y la otra PC (1.1), un puente aparte del celu. Las piezas son de Opal (desde la 0.13; antes, de Onyx): el router hace
    el fundido entre ellas, reconcile() pone la galería al día tarjeta por
    tarjeta, y menú, modal, toast y tooltip son los overlays del framework. Lo
    propio de Umbral es el visor, el QR, el velo de arrastrar y la tarjeta de
@@ -12,10 +12,10 @@
 import { Icons } from './icons.js';
 import { Tooltip, Toast, Menu, FieldMenu, Modal } from './overlays.js';
 import Router from './router.js';
-import { initClickFlash, initScrollFades, raf2, exit, swap, numero, frase, reconcile, stagger, deslizarAncho, celda, roll } from './motion.js';
-import { esc, paint, head, mark, attempt, colorToken } from './ui.js';
+import { initClickFlash, initScrollFades, raf2, exit, swap, numero, frase, reconcile, stagger, deslizarAncho, celda, roll, contador, ocupar } from './motion.js';
+import { esc, paint, head, mark, status, attempt, colorToken } from './ui.js';
 import { Shell } from './shell.js';
-import { fmtClock, plural, locale } from './format.js';
+import { fmtBytes, fmtClock, plural, locale } from './format.js';
 
 // En inglés, pero con el día antes del mes y el reloj de 24 horas.
 locale.tag = 'en-GB';
@@ -42,6 +42,8 @@ Icons.add({
   sizeLg: '<rect x="2.5" y="2.5" width="11" height="11" rx="2"/>',
   // Una hoja con renglones: el Notepad.
   notepad: '<rect x="3.2" y="1.8" width="9.6" height="12.4" rx="1.6"/><path d="M5.6 5.4h4.8M5.6 8h4.8M5.6 10.6h2.8"/>',
+  // Una laptop: la otra PC.
+  pc: '<rect x="3" y="3" width="10" height="7.4" rx="1.3"/><path d="M1.8 13h12.4"/>',
   // Radiación: el botón nuclear. Este va relleno, como los puntos macizos.
   nuke: ['', ' transform="rotate(120 8 8)"', ' transform="rotate(240 8 8)"']
     .map((t) => `<path fill="currentColor" stroke="none"${t} d="M6.6 5.57 5 2.81a6 6 0 0 1 6 0L9.4 5.57a2.8 2.8 0 0 0-2.8 0z"/>`).join('')
@@ -55,6 +57,7 @@ Icons.add({
 const S = {
   inbox: [],    // recibidas: { name, url, size, mtime, image } — la más nueva primero
   out: [],      // para el celu: { name, url, size, mtime, image, delivered }
+  pc: { linked: false, name: '', status: 'buscando', items: [] },   // la otra PC
   url: '',
   qr: '',
   thumb: 220,   // px de las miniaturas; se cambia con el slider y queda en settings
@@ -140,6 +143,7 @@ function addOut(items, { focus = false } = {}) {
 
 async function addFiles(files) {
   if (!files.length) return;
+  if (aPc()) return mandarPc(() => api.pc.addFiles(files), ['Nothing was added', 'Only files can be sent, not folders.']);
   const added = await attempt(() => api.outbox.addFiles(files), { errorTitle: "Couldn't add the files" });
   if (!added) return;
   if (!added.length) Toast.error('Nothing was added', 'Only files can be sent, not folders.');
@@ -262,7 +266,7 @@ function updateOut(el, { it }) {
 const VIEWS = {
   recibidas: {
     title: 'Received',
-    sub: 'Files sent from your phone',
+    get sub() { return S.pc.linked ? `From your phone and ${S.pc.name}` : 'Files sent from your phone'; },
     list: () => S.inbox,
     card: cardIn,
     menu: menuIn,
@@ -270,13 +274,13 @@ const VIEWS = {
     empty: () => `
       <div class="op-empty ub-empty">${Icons.svg('arch')}
         <div class="op-empty__title">Nothing received</div>
-        <div class="op-empty__text">Files shared from your phone show up here.</div>
+        <div class="op-empty__text">Files shared from your phone${S.pc.linked ? ` or sent from ${esc(S.pc.name)}` : ''} show up here.</div>
         ${S.url ? `<span class="ub-empty__addr op-copyable">${esc(S.url)}</span>` : ''}
       </div>`,
   },
   celu: {
     title: 'Sent',
-    sub: 'Files your phone downloads from its Receive tab',
+    sub: 'Files waiting for your phone',   // corto: en dos renglones baja los botones del encabezado
     list: () => S.out,
     card: cardOut,
     menu: menuOut,
@@ -320,11 +324,13 @@ const TOOLS = {
   // Limpiar y Copiar todo van arriba: abajo a la derecha caen los toasts.
   notepad: () => `<button class="op-btn op-btn--ghost op-btn--sm" id="note-clear"><i data-icon="trash"></i> Clear</button>
     <button class="op-btn op-btn--secondary op-btn--sm" id="note-copy"><i data-icon="copy"></i> Copy all</button>`,
+  pc: () => `${iconBtn('btn-pc-add', 'plus', 'Add files')}${iconBtn('btn-pc-sweep', 'sweep', 'Clear finished')}`,
 };
 const CARPETA = {
   recibidas: 'Open the Received folder',
   celu: 'Open the Sent folder',
   notepad: 'Show notepad.txt in its folder',
+  pc: 'Open the Received folder',
 };
 /* La zona es una celda (.op-celda): las herramientas de las otras vistas
    están ahí, apagadas, sin ids y fuera del foco, solo para que la zona mida
@@ -1073,6 +1079,239 @@ function limpiarNotepad() {
   } } });
 }
 
+/* ══ La otra PC ══════════════════════════════════════════════════════════════
+   Un puente aparte del celu (enlace.js en el main). Sin vincular, la vista es
+   cómo vincularla: una PC muestra el código y en la otra se escribe. Vinculada,
+   arriba dice quién es y si está a mano, y abajo va la lista de lo mandado en
+   esta corrida. Lo que manda ella entra en Recibidas. */
+
+const aPc = () => Router.name === 'pc' && S.pc.linked;
+
+const PC_STATUS = {
+  buscando: ['waiting', 'Looking for it'],
+  conectada: ['running', 'Connected'],
+  lejos: ['idle', 'Not reachable right now'],
+  desvinculada: ['failed', 'It no longer has this link. Unlink it here and link again.'],
+};
+const PC_ERROR = {
+  'bad-code': "That code isn't right.",
+  'no-code': 'The code expired. Show a new one on the other PC.',
+  'not-found': 'No PC showing a code was found on this network.',
+  many: 'More than one PC is showing a code. Leave only one.',
+  offline: "The other PC isn't reachable.",
+  unlinked: 'The other PC no longer has this link.',
+  'not-linked': 'No PC is linked.',
+  'no-space': "There isn't enough space on the other PC.",
+  gone: 'The file is no longer there.',
+  unreadable: "The file couldn't be read.",
+  cut: 'The connection was lost.',
+};
+const pcError = (e) => PC_ERROR[e] || "It couldn't be sent.";
+
+const envioSub = (it) => esc({
+  queued: () => `${fmtBytes(it.size)} · Waiting its turn`,
+  sending: () => `${fmtBytes(it.sent)} of ${fmtBytes(it.size)}`,
+  done: () => `${fmtBytes(it.size)} · Sent at ${fmtClock(it.t)}`,
+  canceled: () => 'Canceled',
+  failed: () => pcError(it.error),
+}[it.state]());
+const envioPct = (it) => `${(it.size ? (it.sent / it.size) * 100 : 0).toFixed(1)}%`;
+const envioActs = (it) => {
+  const b = (act, icon, tip) => `<button class="op-iconbtn op-iconbtn--sm" data-envio="${act}" aria-label="${tip}" data-tip="${tip}" data-tip-side="left">${Icons.svg(icon)}</button>`;
+  if (it.state === 'queued' || it.state === 'sending') return b('cancel', 'close', 'Cancel');
+  return `${it.state === 'done' ? '' : b('retry', 'retry', 'Retry')}${b('remove', 'quitar', 'Remove from the list')}`;
+};
+
+const envioHTML = (it) => `<div class="ub-envio" data-estado="${it.state}">
+    ${Icons.svg('file')}
+    <div class="ub-envio__main">
+      <div class="ub-envio__name op-truncate op-copyable">${esc(it.name)}</div>
+      <div class="ub-envio__sub">${envioSub(it)}</div>
+      <div class="op-meter"><div class="op-meter__fill" style="--op-pct:${envioPct(it)}"></div></div>
+    </div>
+    <div class="ub-envio__acts">${envioActs(it)}</div>
+  </div>`;
+
+function updateEnvio(el, { it }) {
+  el.dataset.estado = it.state;
+  // El progreso corre solo: sin destello.
+  frase(el.querySelector('.ub-envio__sub'), envioSub(it), { destello: false });
+  el.querySelector('.op-meter__fill').style.setProperty('--op-pct', envioPct(it));
+  const acts = el.querySelector('.ub-envio__acts');
+  const html = envioActs(it);
+  if (acts.__html !== html) { acts.__html = html; swap(acts, html, { relevo: true }); }
+}
+
+const envios = () => S.pc.items.map((it) => ({ key: String(it.id), html: envioHTML(it), it }));
+const syncEnvios = (box, opts) => reconcile(box, envios(), { update: updateEnvio,
+  created: (el, { it }) => { el.querySelector('.ub-envio__acts').__html = envioActs(it); }, ...opts });
+
+function pcChrome() {
+  contador($('n-pc'), S.pc.items.filter((i) => i.state === 'queued' || i.state === 'sending').length);
+  const add = $('btn-pc-add');
+  if (!add) return;
+  const sweep = $('btn-pc-sweep');
+  add.disabled = !S.pc.linked;
+  add.dataset.tip = S.pc.linked ? 'Add files' : 'Add files: link your other PC first';
+  sweep.disabled = !S.pc.items.some((i) => ['done', 'failed', 'canceled'].includes(i.state));
+  sweep.dataset.tip = sweep.disabled ? 'Clear finished: nothing finished yet' : 'Clear finished';
+}
+
+const pcStatusHTML = () => status(PC_STATUS[S.pc.status][0], { label: PC_STATUS[S.pc.status][1] });
+
+const pcVincularHTML = () => `<div class="op-grow ub-pc__centro">
+  <div class="op-empty ub-empty">${Icons.svg('pc')}
+    <div class="op-empty__title">Link your other PC</div>
+    <div class="op-empty__text">Open Umbral on both PCs, on the same network. Show a code on one and enter it on the other.</div>
+    <div class="op-celda ub-pc__celda" id="pc-celda">
+      <div class="op-row">
+        <button class="op-btn op-btn--secondary" data-pc="show">Show a code</button>
+        <button class="op-btn op-btn--secondary" data-pc="enter">Enter a code</button>
+      </div>
+      <div class="ub-pc__paso" hidden aria-hidden="true">
+        <div class="ub-pair__code op-mono op-copyable" id="pc-code">000 000</div>
+        <div class="op-row"><span class="ub-pc__nota" id="pc-left"></span>
+          <button class="op-btn op-btn--ghost op-btn--sm" data-pc="back">Cancel</button></div>
+      </div>
+      <form class="ub-pc__paso" id="pc-form" hidden aria-hidden="true">
+        <div class="op-row">
+          <input class="op-input op-input--mono ub-pc__input" id="pc-input" inputmode="numeric" maxlength="7" autocomplete="off"
+            spellcheck="false" placeholder="000 000" aria-label="Code shown on the other PC">
+          <button class="op-btn op-btn--primary" id="pc-go"><span class="op-celda"><span>Link</span><span hidden>Linking</span></span></button>
+          <button type="button" class="op-btn op-btn--ghost" data-pc="back">Cancel</button>
+        </div>
+        <div class="ub-pc__nota" id="pc-nota"></div>
+      </form>
+    </div>
+  </div>
+</div>`;
+
+const pcLinkedHTML = () => `<div class="ub-pc__arriba"><div class="ub-pc__quien">
+    ${Icons.svg('pc')}
+    <div class="ub-envio__main">
+      <div class="ub-envio__name op-truncate op-copyable" id="pc-name">${esc(S.pc.name)}</div>
+      <div id="pc-status">${pcStatusHTML()}</div>
+    </div>
+    <button class="op-btn op-btn--ghost op-btn--sm" id="pc-unlink">Unlink</button>
+  </div></div>
+  ${S.pc.items.length ? '<div class="op-scroll op-grow"><div class="ub-envios" id="envios"></div></div>'
+    : `<div class="op-grow ub-pc__centro"><div class="op-empty ub-empty">${Icons.svg('send')}
+        <div class="op-empty__title">Nothing sent yet</div>
+        <div class="op-empty__text">Drag files here, paste with Ctrl+V, or use
+          <strong>Send to <span class="ub-empty__inline">${Icons.svg('chevronRight')}</span> Umbral (other PC)</strong>
+          in File Explorer. They show up in <strong>Received</strong> on the other PC.</div>
+      </div></div>`}`;
+
+function viewPc() {
+  paint(`${head({ title: 'Other PC', sub: 'Send files between your two PCs', actions: tools('pc') })}${S.pc.linked ? pcLinkedHTML() : pcVincularHTML()}`);
+  wireHead('pc');
+  $('btn-pc-add').addEventListener('click', () => $('file-pick').click());
+  $('btn-pc-sweep').addEventListener('click', () => api.pc.remove());
+  if (!S.pc.linked) return wireVincular();
+
+  $('pc-unlink').addEventListener('click', desvincularPc);
+  const box = $('envios');
+  if (box) {
+    syncEnvios(box, { enter: false });
+    box.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-envio]');
+      if (b) api.pc[b.dataset.envio](Number(b.closest('.ub-envio').dataset.key));
+    });
+  }
+  // Mientras se mira la vista, cada tanto se fija si la otra está a mano.
+  api.pc.check();
+  const reloj = setInterval(() => { if (document.visibilityState === 'visible') api.pc.check(); }, 10000);
+  Router.onLeave(() => clearInterval(reloj));
+}
+
+function wireVincular() {
+  const celdaPc = $('pc-celda');
+  const [input, nota, go, left] = ['pc-input', 'pc-nota', 'pc-go', 'pc-left'].map($);
+  let reloj = 0;
+  const parar = () => { if (reloj) { clearInterval(reloj); reloj = 0; api.pc.cancelCode(); } };
+  Router.onLeave(parar);   // el código no queda vivo si la vista no se ve
+
+  const mostrar = async () => {
+    const c = await attempt(() => api.pc.code(), { errorTitle: "Couldn't create the code" });
+    if (!c) return;
+    if (!celdaPc.isConnected) return api.pc.cancelCode();
+    $('pc-code').textContent = `${c.code.slice(0, 3)} ${c.code.slice(3)}`;
+    left.textContent = restante(c.expires);
+    celda(celdaPc, 1);
+    clearInterval(reloj);
+    reloj = setInterval(() => {
+      if (Date.now() >= c.expires) { parar(); celda(celdaPc, 0); } else numero(left, restante(c.expires), { destello: false });
+    }, 1000);
+  };
+
+  celdaPc.addEventListener('click', (e) => {
+    const act = e.target.closest('[data-pc]')?.dataset.pc;
+    if (act === 'show') mostrar();
+    else if (act === 'enter') { celda(celdaPc, 2); input.focus({ preventScroll: true }); }
+    else if (act === 'back') { parar(); celda(celdaPc, 0); input.value = ''; frase(nota, ''); }
+  });
+
+  $('pc-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (go.disabled) return;
+    if (input.value.replace(/\D/g, '').length !== 6) return frase(nota, 'The code has 6 digits.');
+    go.disabled = true;
+    ocupar(go, true);
+    frase(nota, 'Looking for the other PC on this network');
+    const r = await api.pc.link(input.value).catch((err) => ({ ok: false, error: err.message }));
+    if (!go.isConnected) return;
+    go.disabled = false;
+    ocupar(go, false);
+    // Si salió bien, la vista cambia sola con el estado nuevo.
+    frase(nota, r.ok ? '' : esc(PC_ERROR[r.error] || "Couldn't link the PCs."));
+    if (!r.ok) input.select();
+  });
+}
+
+async function desvincularPc() {
+  const ok = await confirmar({
+    title: `Unlink ${S.pc.name}?`,
+    sub: 'The two PCs stop sending files to each other. Your phone stays paired.',
+    confirmLabel: 'Unlink',
+    danger: true,
+  });
+  if (ok) attempt(() => api.pc.unlink(), { errorTitle: "Couldn't unlink" });
+}
+
+/* Los errores de mandar llegan como código. */
+async function mandarPc(fn, vacio) {
+  try {
+    if (!(await fn())) Toast.error(...vacio);
+  } catch (err) { Toast.error("Couldn't send", pcError(err.message)); }
+}
+
+function pcCambio(nuevo) {
+  const antes = S.pc;
+  S.pc = nuevo;
+  pcChrome();
+  if (antes.linked !== nuevo.linked) {
+    Toast.show({ title: nuevo.linked ? `Linked with ${nuevo.name}` : `${antes.name} unlinked`, icon: nuevo.linked ? 'check' : 'link', duration: 3200 });
+    if (Router.name === 'pc' || Router.name === 'recibidas') Router.refresh();
+    return;
+  }
+  if (Router.name !== 'pc') {
+    // Sin la lista a la vista, lo dice un aviso.
+    for (const it of nuevo.items) {
+      const a = antes.items.find((i) => i.id === it.id);
+      if (!a || a.state === it.state) continue;
+      if (it.state === 'done') Toast.show({ title: `Sent to ${nuevo.name}`, text: it.name, icon: 'check', duration: 3200 });
+      else if (it.state === 'failed') Toast.error(`Couldn't send ${it.name}`, pcError(it.error));
+    }
+    return;
+  }
+  if (!nuevo.linked) return;
+  const box = $('envios');
+  if (!!box !== nuevo.items.length > 0) return Router.refresh();
+  if (box) syncEnvios(box);
+  frase($('pc-status'), pcStatusHTML());
+  if (antes.name !== nuevo.name) frase($('pc-name'), esc(nuevo.name));
+}
+
 /* Lo que cambió en una vista: si es la que se ve, se pone al día en el lugar;
    si pasa de vacía a llena (o al revés), se repinta con fundido. La otra se
    pinta con lo último la próxima vez que se entre. */
@@ -1149,6 +1388,7 @@ function wireHead(v) {
   $('btn-sweep')?.addEventListener('click', quitarBajadas);
   if ($('thumb-size')) wireSize();
   updateChrome();
+  pcChrome();
 }
 
 function quitarBajadas() {
@@ -1179,7 +1419,7 @@ function onKey(e) {
     buscar.ir(e.shiftKey ? -1 : 1);
     return;
   }
-  // Ctrl 1, 2 y 3 van a cada vista, en el orden del rail. Sale del código
+  // Ctrl 1 a 4 van a cada vista, en el orden del rail. Sale del código
   // físico para que ande igual con el teclado numérico.
   if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) {
     const n = /^(?:Digit|Numpad)([1-9])$/.exec(e.code)?.[1];
@@ -1201,6 +1441,7 @@ function onKey(e) {
 }
 
 async function pegar() {
+  if (aPc()) return mandarPc(() => api.pc.paste(), ['Nothing to paste', 'The clipboard has no image or files.']);
   const res = await attempt(() => api.outbox.paste(), { errorTitle: "Couldn't paste" });
   if (!res) return;
   if (res.ok) addOut(res.items, { focus: true });
@@ -1408,7 +1649,7 @@ function wireDrop() {
     if (veil) return;
     veil = document.createElement('div');
     veil.className = 'ub-veil';
-    veil.innerHTML = `<div class="ub-veil__card">${Icons.svg('phoneDown')}<div class="ub-veil__title">Drop to send to your phone</div></div>`;
+    veil.innerHTML = `<div class="ub-veil__card">${Icons.svg(aPc() ? 'pc' : 'phoneDown')}<div class="ub-veil__title">Drop to send to ${aPc() ? esc(S.pc.name) : 'your phone'}</div></div>`;
     layer().appendChild(veil);
   };
   const hide = () => { if (veil) { exit(veil, { fallback: 220 }); veil = null; } };
@@ -1416,7 +1657,8 @@ function wireDrop() {
   document.addEventListener('dragenter', (e) => {
     if (!isFiles(e)) return;
     e.preventDefault();
-    if (depth++ === 0) { go('celu'); show(); }
+    // Con la otra PC a la vista, va a ella; desde cualquier otro lado, al celu.
+    if (depth++ === 0) { if (!aPc()) go('celu'); show(); }
   });
   document.addEventListener('dragover', (e) => {
     if (!isFiles(e)) return;
@@ -1589,7 +1831,7 @@ async function boot() {
   Shell.init();               // dónde caen los toasts: la esquina de la hoja de la vista
   syncWindowColor();
   $('srv-mark').outerHTML = mark('running');
-  Router.define({ recibidas: () => view('recibidas'), celu: () => view('celu'), notepad: viewNotepad }, $('view'));
+  Router.define({ recibidas: () => view('recibidas'), celu: () => view('celu'), notepad: viewNotepad, pc: viewPc }, $('view'));
 
   let settings = {};
   try {
@@ -1600,6 +1842,7 @@ async function boot() {
       api.recibidas.list(), api.outbox.list(), window.opal.settings.get().catch(() => ({})), api.notepad.get(),
     ]);
     S.notepad = nota?.text || '';
+    S.pc = await api.pc.get();
     S.qr = await api.qr().catch(() => '');
   } catch (err) {
     console.error(err);
@@ -1618,9 +1861,11 @@ async function boot() {
   updateChrome();
   S.booting = false;
 
-  api.recibidas.onNew((item) => {
+  api.pc.onState(pcCambio);
+  api.pc.onIr(() => go('pc'));
+  api.recibidas.onNew((item, desde) => {
     addIn(item);
-    const t = Toast.show({ title: item.image ? 'Image received' : 'File received', text: item.name,
+    const t = Toast.show({ title: `${item.image ? 'Image' : 'File'} received${desde ? ` from ${desde}` : ''}`, text: item.name,
       icon: item.image ? 'download' : 'file', duration: 3200 });
     if (!item.image) return;
     const thumb = document.createElement('img');

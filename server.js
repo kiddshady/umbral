@@ -15,6 +15,7 @@
 //   GET  /icon            → el ícono maestro (PNG 512)
 //   GET  /ping            → health-check; con el nombre del equipo, que la app del celu muestra
 //   POST /pair            → {code} de 6 dígitos → la llave de esta PC (ver pairing.js)
+//   /pc/*                 → la otra PC, con sus propias llaves (ver enlace.js)
 //
 // Desde la 0.4 todo lo que mueve archivos (/drop y /out*) pide la llave, y el Notepad también:
 // Authorization: Bearer <llave>, o ?k=<llave>. Lo demás queda abierto, porque
@@ -202,13 +203,16 @@ function tailnetIps() {
 
 // --- servidor --------------------------------------------------------------
 
-function createUmbralServer({ inboxDir, basePort, onFile, outbox, thumb, onDelivered, pairing, onPaired, notepad }) {
+function createUmbralServer({ inboxDir, basePort, onFile, outbox, thumb, onDelivered, pairing, onPaired, notepad, enlace }) {
   const pagePath = path.join(__dirname, 'phone.html');
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://umbral');
     const p = url.pathname;
     try {
+      // La otra PC va por su lado: ni sus llaves abren lo del celu, ni al revés.
+      if (enlace && p.startsWith('/pc/')) return await enlace.atender(req, res, url);
+
       if (req.method === 'GET' && p === '/') {
         const page = await fsp.readFile(pagePath);
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
@@ -320,6 +324,19 @@ function createUmbralServer({ inboxDir, basePort, onFile, outbox, thumb, onDeliv
       if (!res.headersSent) json(res, err.message === 'too-big' ? 413 : 500, { ok: false, error: err.message });
       else res.destroy();
     }
+  });
+
+  /* Node corta a los 5 minutos todo pedido que no terminó de llegar, y un
+     archivo de varios GB de la otra PC tarda más. Sin ese tope, lo del celu
+     conserva el suyo acá. */
+  server.requestTimeout = 0;
+  server.headersTimeout = 60 * 1000;
+  server.on('request', (req, res) => {
+    if (req.url.startsWith('/pc/') || req.complete) return;
+    const reloj = setTimeout(() => { if (!req.complete) req.destroy(); }, 5 * 60 * 1000);
+    const listo = () => clearTimeout(reloj);
+    req.on('end', listo);
+    res.on('close', listo);
   });
 
   async function sendFile(req, res, name, { inline, onDone }) {

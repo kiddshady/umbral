@@ -3,6 +3,7 @@ dist/
 inbox/
 _*.log
 outbox/
+llegando/
 outbox.json
 .devdata/
 _bak-*/

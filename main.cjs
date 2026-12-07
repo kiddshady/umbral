@@ -37,9 +37,10 @@ const os = require('os');
 const { spawn } = require('child_process');
 const { pathToFileURL, fileURLToPath } = require('url');
 const QRCode = require('qrcode');
-const { createUmbralServer } = require('./server');
+const { createUmbralServer, cleanName } = require('./server');
 const { createOutbox } = require('./outbox');
 const { createPairing } = require('./pairing');
+const { createEnlace } = require('./enlace');
 const { createNotepad, migrate: migrateNotepad } = require('./notepad');
 const updater = require('./updater');
 
@@ -70,6 +71,7 @@ let tray = null;
 let quitting = false; // true solo cuando el usuario sale de verdad (tray → Salir)
 let serverInfo = { ip: null, port: null, url: null };
 let pairing = null;   // la llave del servidor y el código de vinculación (pairing.js)
+let enlace = null;    // la otra PC: un puente aparte del celu, con sus llaves (enlace.js)
 
 /* Al iniciar sesión, Windows la abre con --oculta: el servidor arranca y la
    ventana espera en el tray hasta que Fran la llame. */
@@ -127,6 +129,7 @@ function irAlNotepad() {
 // Archivos que llegan por línea de comandos ("Enviar a → Umbral") antes de
 // que el renderer esté listo para recibirlos.
 let pendingArgs = [];
+let pendingPc = [];   // los que van a la otra PC (`--pc`)
 let rendererReady = false;
 
 // Instancia única: reabrir el exe trae la ventana existente en vez de duplicar.
@@ -136,7 +139,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', (_e, argv) => {
     showMain();
     if (argv.includes('--notepad')) irAlNotepad();
-    queueArgFiles(argv.slice(1));
+    queueArgFiles(argv.slice(1), { pc: argv.includes('--pc') });
   });
 }
 
@@ -165,11 +168,62 @@ async function addToOutbox(paths, { focus = false, emit = true } = {}) {
   return added;
 }
 
-function queueArgFiles(args) {
+function queueArgFiles(args, { pc = false } = {}) {
   const files = argFiles(args);
   if (!files.length) return;
+  if (pc) {
+    if (rendererReady) mandarALaPc(files);
+    else pendingPc.push(...files);
+    return;
+  }
   if (rendererReady) addToOutbox(files, { focus: true });
   else pendingArgs.push(...files);
+}
+
+// ---------------------------------------------------------------------------
+// La otra PC (enlace.js)
+// ---------------------------------------------------------------------------
+
+// Los archivos se leen de donde están: no pasan por la bandeja del celu.
+async function paraLaPc(paths) {
+  const lista = await Promise.all(paths.map(async (src) => {
+    const st = await fsp.stat(src).catch(() => null);
+    return st && { name: path.basename(src), size: st.size, src };
+  }));
+  return lista.filter(Boolean);
+}
+
+async function mandarALaPc(paths) {
+  sendWin('ir:pc');
+  if (!enlace.get().linked) return;   // la vista muestra cómo vincularla
+  enlace.agregar(await paraLaPc(paths));
+}
+
+// El progreso llega muchas veces por segundo: a la ventana va cada 100 ms.
+let pcTimer = null;
+let pcVinculada = null;
+function avisarPc() {
+  pcTimer ??= setTimeout(() => {
+    pcTimer = null;
+    const estado = enlace.get();
+    sendWin('pc:state', estado);
+    if (estado.linked !== pcVinculada) { pcVinculada = estado.linked; if (!SMOKE) ensureSendToPc(); }
+  }, 100);
+}
+
+// «Enviar a → Umbral (other PC)», solo mientras haya una vinculada.
+function ensureSendToPc() {
+  if (!app.isPackaged) return;
+  const lnk = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'SendTo', 'Umbral (other PC).lnk');
+  try {
+    if (!enlace.get().linked) return fs.rmSync(lnk, { force: true });
+    const exe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+    shell.writeShortcutLink(lnk, fs.existsSync(lnk) ? 'replace' : 'create', {
+      target: exe, args: '--pc', icon: exe, iconIndex: 0, description: 'Sends the file to your other PC',
+    });
+  } catch (err) {
+    console.log('[umbral] no se pudo tocar el acceso a la otra PC:', err.message);
+  }
 }
 
 // Miniaturas para el celu: una foto de 12 MP pesa 4 MB y la grilla muestra
@@ -674,6 +728,11 @@ async function clipboardPng() {
 
 // Ctrl+V en "Para el celu": archivos copiados, o si no, la imagen del
 // portapapeles (un recorte con Win+Shift+S, etc.)
+const nombreRecorte = () => {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `recorte_${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}.png`;
+};
 ipcMain.handle('outbox:paste', async () => {
   const files = argFiles(await clipboardFiles());
   if (files.length) {
@@ -682,12 +741,37 @@ ipcMain.handle('outbox:paste', async () => {
   }
   const png = await clipboardPng();
   if (!png) return { ok: false };
-  const d = new Date();
-  const p = (n) => String(n).padStart(2, '0');
-  const name = `recorte_${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}.png`;
-  const m = await outbox.addBuffer(png, name);
+  const m = await outbox.addBuffer(png, nombreRecorte());
   return { ok: true, items: [outMeta(m)] };
 });
+
+// La otra PC. Los errores viajan como código: el renderer los dice en palabras.
+const pcCall = (fn) => async (_e, ...args) => {
+  try { return { ok: true, data: await fn(...args) }; } catch (err) { return { ok: false, error: err.code || err.message }; }
+};
+ipcMain.handle('pc:get', () => enlace.get());
+ipcMain.handle('pc:check', () => enlace.revisar());
+ipcMain.handle('pc:code', () => enlace.mostrarCodigo());
+ipcMain.handle('pc:code-cancel', () => enlace.cancelarCodigo());
+ipcMain.handle('pc:link', pcCall((code) => enlace.vincular(code)));
+ipcMain.handle('pc:unlink', pcCall(() => enlace.desvincular()));
+ipcMain.handle('pc:add', pcCall(async (paths) => {
+  const lista = await paraLaPc(argFiles(paths || []));
+  if (lista.length) enlace.agregar(lista);
+  return lista.length;
+}));
+ipcMain.handle('pc:paste', pcCall(async () => {
+  let lista = await paraLaPc(argFiles(await clipboardFiles()));
+  if (!lista.length) {
+    const png = await clipboardPng();
+    lista = png ? [{ name: nombreRecorte(), size: png.length, buf: png }] : [];
+  }
+  if (lista.length) enlace.agregar(lista);
+  return lista.length;
+}));
+ipcMain.handle('pc:cancel', (_e, id) => enlace.cancelar(id));
+ipcMain.handle('pc:retry', (_e, id) => enlace.reintentar(id));
+ipcMain.handle('pc:remove', (_e, id) => enlace.quitar(id));
 
 ipcMain.handle('notepad:get', () => notepad.get());
 ipcMain.handle('notepad:set', (_e, text) => notepad.set(text, { desde: 'pc' }));
@@ -708,6 +792,7 @@ ipcMain.on('renderer:ready', () => {
     pendingArgs = [];
     addToOutbox(files, { focus: true });
   }
+  if (pendingPc.length) mandarALaPc(pendingPc.splice(0));
 });
 
 ipcMain.handle('update:state', () => updater.get());
@@ -743,7 +828,7 @@ app.whenReady().then(async () => {
   await fsp.mkdir(inboxDir, { recursive: true });
   await outbox.load();
   // En el humo, argv trae el archivo del test: no es un «Enviar a».
-  if (!SMOKE) pendingArgs.push(...argFiles(process.argv.slice(1)));
+  if (!SMOKE) (process.argv.includes('--pc') ? pendingPc : pendingArgs).push(...argFiles(process.argv.slice(1)));
 
   notepad = createNotepad(await migrateNotepad(dataDir), {
     onChange: (estado, desde) => { if (desde !== 'pc') sendWin('notepad:changed', { ...estado, desde }); },
@@ -754,6 +839,23 @@ app.whenReady().then(async () => {
   pairing = await createPairing({
     load: async () => (await vinculo.read())?.llave || null,
     save: (llave) => vinculo.write({ llave }),
+  });
+
+  const enlaceDoc = store.doc('enlace', null);
+  enlace = await createEnlace({
+    load: () => enlaceDoc.read(),
+    save: (datos) => (datos ? enlaceDoc.write(datos) : enlaceDoc.remove()),
+    inboxDir,
+    llegandoDir: path.join(dataDir, 'llegando'),
+    port: () => serverInfo.port,
+    cleanName,
+    onChange: avisarPc,
+    onFile: async (name, desde) => {
+      const meta = await inboxMeta(name).catch(() => null);
+      if (meta) sendWin('recibidas:new', meta, desde);
+    },
+    // El humo busca solo en su PC de mentira, no en la red de Fran.
+    ...(SMOKE ? { buscarEn: () => global.__umbralVecinos || [], ips: () => ['127.0.0.1'] } : {}),
   });
 
   // Servidor primero: cuando el renderer pida server:info, ya está la dirección.
@@ -770,6 +872,7 @@ app.whenReady().then(async () => {
     pairing,
     onPaired: (d) => sendWin('pair:done', d),
     notepad,
+    enlace,
   });
   const ip = lanIp();
   serverInfo = { ip, port, url: `http://${ip}:${port}` };
@@ -784,6 +887,8 @@ app.whenReady().then(async () => {
   createTray();
   registerHotkey();
   ensureSendToShortcut();
+  pcVinculada = enlace.get().linked;
+  ensureSendToPc();
 });
 
 app.on('before-quit', () => { quitting = true; });
