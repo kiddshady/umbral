@@ -8,6 +8,7 @@
        titlebar / statusbar / contexto   true = se ven (de fábrica, las tres)
        panel / composer                  true = se prenden (de fábrica, no)
        send                              'tallado' (de fábrica) | 'relleno'
+       vidrio                            'tarjeta' (de fábrica) | 'translucido' | 'transparente' | 'acrilico'
 
    Shell.onChange((ahora, antes) => {}) avisa después de cada cambio: es
    donde la app dibuja lo que va adentro del panel.
@@ -18,7 +19,7 @@
 
 const app = () => document.querySelector('.op-app');
 
-const estado = { titlebar: true, statusbar: true, contexto: true, panel: false, composer: false, send: 'tallado' };
+const estado = { titlebar: true, statusbar: true, contexto: true, panel: false, composer: false, send: 'tallado', vidrio: 'tarjeta' };
 
 function aplicar() {
   const a = app();
@@ -29,6 +30,11 @@ function aplicar() {
   a.classList.toggle('con-panel', !!estado.panel);
   a.classList.toggle('con-composer', !!estado.composer);
   a.classList.toggle('send-relleno', estado.send === 'relleno');
+  // el vidrio va en el <html>: los overlays viven en #op-layer, afuera de .op-app (tokens.css)
+  const raiz = document.documentElement.classList;
+  raiz.toggle('vidrio-translucido', estado.vidrio === 'translucido');
+  raiz.toggle('vidrio-transparente', estado.vidrio === 'transparente');
+  raiz.toggle('vidrio-acrilico', estado.vidrio === 'acrilico');   // la ventana la pone app.js
   const panel = document.getElementById('panel');
   const comp = document.getElementById('composer');
   if (panel) panel.inert = !estado.panel;

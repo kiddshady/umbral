@@ -680,3 +680,30 @@
 .op-statusbar__item:hover { color: var(--op-text-2); }
 .op-statusbar__item .op-icon { width: 12px; height: 12px; }
 .op-statusbar__value { color: var(--op-text-2); font-variant-numeric: tabular-nums; }
+
+/* ── Acrílico (tokens.css) ──────────────────────────────────────────────────
+   La receta de las ventanas del escritorio de UmbroSys (31/10/2026), pila
+   por pila, de abajo hacia arriba, sobre el escritorio que desenfoca Windows:
+     · el velo sobre lo de atrás: --op-bg al 42 % (`.us-pcv__fondo`);
+     · la niebla de Opal tal cual: grano, velo de .3 y manchas (`.us-pcv__niebla`);
+     · la pantalla, una hoja de luz s1 (`.us-os__pantalla`);
+     · la ventana: la luz de una tarjeta (s2) sobre --op-bg al 20 %
+       (`.us-os-ventana`, el 20 % lo eligió Fran entre 62, 35 y 20).
+   El blur de la ventana lo pone el acrílico. Las hojas del shell viven ADENTRO
+   de esa ventana: van con su luz, su canto y su sombra, pero sin
+   backdrop-filter (como la hoja de las shells en la Terminal de UmbroSys). La
+   ventana ya es el vidrio, y desenfocar lo ya desenfocado no cambia nada.
+   La estructura no cambia: hojas flotantes con aire, igual que en la
+   variante oscura. */
+:root.vidrio-acrilico,
+:root.vidrio-acrilico body,
+:root.vidrio-acrilico .op-app { background: transparent; }
+:root.vidrio-acrilico .op-fog {
+  background:
+    linear-gradient(var(--op-s2), var(--op-s2)),
+    linear-gradient(color-mix(in srgb, var(--op-bg) 20%, transparent), color-mix(in srgb, var(--op-bg) 20%, transparent)),
+    linear-gradient(var(--op-s1), var(--op-s1)),
+    var(--op-sustrato),
+    color-mix(in srgb, var(--op-bg) 42%, transparent);
+}
+:root.vidrio-acrilico :is(.op-rail, .op-main, .op-panel, .op-composer__box) { backdrop-filter: none; }
