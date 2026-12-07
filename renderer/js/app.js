@@ -312,7 +312,7 @@ const iconBtn = (id, icon, tip, cls = '') =>
 const SEP = '<span class="op-vr ub-vr"></span>';
 const SIZE = `<div class="ub-size" data-tip="Thumbnail size" data-tip-side="bottom">
   <i data-icon="sizeSm"></i>
-  <input type="range" class="op-slider" id="thumb-size" min="150" max="420" step="10" aria-label="Thumbnail size">
+  <input type="range" class="op-slider" id="thumb-size" min="0" step="1" aria-label="Thumbnail size">
   <i data-icon="sizeLg"></i>
 </div>`;
 /* Casillas fijas (oct 2026): la carpeta va SIEMPRE última, y a su izquierda
@@ -342,7 +342,9 @@ const CARPETA = {
 /* La zona es una celda (.op-celda): las herramientas de las otras vistas
    están ahí, apagadas, sin ids y fuera del foco, solo para que la zona mida
    lo de la más ancha. */
-const tools = (v) => `<span class="op-celda op-celda--end ub-zona">${Object.keys(TOOLS).map((k) => (k === v
+const DESHACER = () => `<span class="ub-deshacer" id="chat-undo" role="status"${borrando.size ? '' : ' hidden'}>
+    <span id="chat-undo-n">${borradosTxt()}</span><button class="op-btn op-btn--secondary op-btn--sm" id="btn-chat-undo">Undo</button></span>`;
+const tools = (v) => `<span class="op-celda op-celda--end ub-zona">${v === 'chat' ? DESHACER() : ''}${Object.keys(TOOLS).map((k) => (k === v
   ? `<span>${TOOLS[k]()}</span>`
   : `<span hidden inert aria-hidden="true">${TOOLS[k]().replace(/\sid="[^"]*"/g, '')}</span>`)).join('')}</span>`
   + (v === 'chat' ? CHAT_TOOL : `${SEP}${iconBtn('btn-folder', 'folder', CARPETA[v])}`);
@@ -1379,13 +1381,14 @@ function chatItems() {
   return out;
 }
 
-const syncMsgs = (box, opts) => reconcile(box, chatItems(), { update: (el, it) => {
+const syncMsgs = (box, opts) => reconcile(box, chatItems(), { relevo: true, update: (el, it) => {
   // De un mensaje solo cambia el estado; del cartel del día, la palabra (a medianoche).
   if (it.m) swap(el.querySelector('.ub-msg__estado'), msgEstado(it.m), { relevo: true });
   else if (it.key !== 'mas') swap(el, esc(diaDe(new Date(it.key.slice(2)).getTime())), { relevo: true });
 }, ...opts });
 
 const alFondo = (sc) => sc.scrollHeight - sc.scrollTop - sc.clientHeight < 40;
+let bajando = false;   // va camino al final con el scroll suave, desde más arriba
 
 function chatChrome() {
   contador($('n-chat'), S.chat.messages.filter((m) => m.unread).length);
@@ -1393,6 +1396,8 @@ function chatChrome() {
   if (!nuke) return;
   nuke.disabled = !chatLista().length;
   nuke.dataset.tip = nuke.disabled ? 'Nothing to delete' : 'Delete all messages';
+  $('chat-undo').hidden = !borrando.size;
+  if (borrando.size) frase($('chat-undo-n'), borradosTxt());
 }
 
 /* Leído es con la ventana al frente y el chat a la vista. */
@@ -1422,6 +1427,7 @@ function viewChat() {
       </div></div>`}`);
   wireHead('chat');
   $('btn-chat-nuke').addEventListener('click', borrarChat);
+  $('btn-chat-undo').addEventListener('click', deshacerBorrado);
   $('chat-link')?.addEventListener('click', () => go('pc'));
   leerChat();
   const sc = $('chat-scroll');
@@ -1431,8 +1437,10 @@ function viewChat() {
 
   // Pegado al final mientras se mira el final: también cuando el compositor crece.
   let pegado = true;
+  bajando = false;
   sc.scrollTop = sc.scrollHeight;
-  sc.addEventListener('scroll', () => { pegado = alFondo(sc); });
+  sc.addEventListener('scroll', () => { pegado = alFondo(sc); if (pegado) bajando = false; });
+  for (const e of ['scrollend', 'wheel', 'pointerdown', 'keydown']) sc.addEventListener(e, () => { bajando = false; }, { passive: true });
   const ro = new ResizeObserver(() => { if (pegado) sc.scrollTop = sc.scrollHeight; });
   ro.observe(sc);
   Router.onLeave(() => ro.disconnect());
@@ -1459,7 +1467,7 @@ function viewChat() {
     e.preventDefault();
     const link = e.target.closest('a')?.href;
     menuAt(e.clientX, e.clientY, [
-      ...(link ? [{ label: 'Copy link', icon: 'link', onSelect: () => api.copyText(link) }] : []),
+      ...(link ? [{ label: 'Copy link', icon: 'link', onSelect: () => copiarMsg(m, null, link) }] : []),
       { label: 'Copy', icon: 'copy', onSelect: () => copiarMsg(m) },
       { sep: true },
       { label: 'Delete on both PCs', icon: 'trash', danger: true, onSelect: () => borrarMsg(m) },
@@ -1468,38 +1476,49 @@ function viewChat() {
 }
 
 /* El propio botón dice que copió: un toast taparía lo que se está leyendo. */
-async function copiarMsg(m, b) {
-  const si = await attempt(() => api.copyText(m.text), { errorTitle: "Couldn't copy" });
-  if (!si) return;
-  if (!b) return Toast.show({ title: 'Copied to clipboard', icon: 'copy', duration: 2200 });
+async function copiarMsg(m, b, text = m.text) {
+  const si = await attempt(() => api.copyText(text), { errorTitle: "Couldn't copy" });
+  b ||= document.querySelector(`#chat-lista > [data-key="${m.id}"] [data-msg="copy"]`);   // desde el menú
+  if (!si || !b) return;
   b.classList.add('is-b');
   clearTimeout(b.__vuelve);
   b.__vuelve = setTimeout(() => b.classList.remove('is-b'), 1400);
 }
 
-/* No pregunta: se puede deshacer mientras el aviso está a la vista (con el
-   mouse encima no se va), y recién cuando se va se borra de verdad, en las dos. */
+/* No pregunta: se puede deshacer unos segundos desde el encabezado del Chat
+   (con el mouse o el foco encima no se va), y recién ahí se borra de verdad,
+   en las dos. Hasta la 1.2 era un toast, que caía justo encima de los
+   mensajes y del compositor. Si se borran varios seguidos, vuelven todos. */
 let borraTimer = 0;
-let borrando = null;   // el id del que todavía se puede deshacer
-function borrarYa() {
-  clearInterval(borraTimer);
-  borrando = null;
-  const ids = [...S.chatFuera];
-  if (ids.length) attempt(() => api.chat.remove(ids), { errorTitle: "Couldn't delete" });
+const borrando = new Set();   // los que todavía se pueden deshacer
+const borradosTxt = () => (borrando.size > 1 ? `${borrando.size} messages deleted` : 'Message deleted');
+async function borrarDeVerdad(ids) {
+  clearTimeout(borraTimer);
+  borrando.clear();
+  chatChrome();
+  const ok = await attempt(async () => { await api.chat.remove(ids); return true; }, { errorTitle: "Couldn't delete" });
+  if (ok) return;
+  for (const id of ids) S.chatFuera.delete(id);   // no se borraron: vuelven a verse
+  pintarChat();
+}
+function venceBorrado() {
+  if ($('chat-undo')?.matches(':hover, :focus-within')) borraTimer = setTimeout(venceBorrado, 1000);
+  else borrarDeVerdad([...borrando]);
 }
 function borrarMsg(m) {
-  borrarYa();   // el anterior ya no se deshace: su aviso se va con este
   S.chatFuera.add(m.id);
-  borrando = m.id;
+  borrando.add(m.id);
+  clearTimeout(borraTimer);
+  borraTimer = setTimeout(venceBorrado, 5200);
   pintarChat();
   $('composer-input').focus({ preventScroll: true });   // el botón que tenía el foco se fue con el mensaje
-  const t = Toast.show({ title: 'Message deleted', text: m.text.replace(/\s+/g, ' ').slice(0, 60), icon: 'trash', duration: 5200, action: { label: 'Undo', run: () => {
-    clearInterval(borraTimer);
-    S.chatFuera.delete(borrando);
-    borrando = null;
-    pintarChat();
-  } } });
-  borraTimer = setInterval(() => { if (!t.el.isConnected || t.el.dataset.state === 'closing') borrarYa(); }, 250);
+}
+function deshacerBorrado() {
+  clearTimeout(borraTimer);
+  for (const id of borrando) S.chatFuera.delete(id);
+  borrando.clear();
+  pintarChat();
+  $('composer-input').focus({ preventScroll: true });
 }
 
 async function borrarChat() {
@@ -1510,8 +1529,7 @@ async function borrarChat() {
     confirmLabel: 'Delete',
     danger: true,
   }))) return;
-  clearInterval(borraTimer);
-  await attempt(() => api.chat.remove(S.chat.messages.map((m) => m.id)), { errorTitle: "Couldn't delete" });
+  await borrarDeVerdad(S.chat.messages.map((m) => m.id));
 }
 
 function pintarChat({ bajar = false } = {}) {
@@ -1520,16 +1538,25 @@ function pintarChat({ bajar = false } = {}) {
   const sc = $('chat-scroll');
   if (!!sc !== chatLista().length > 0) return Router.refresh();
   if (!sc) return;
-  const estaba = alFondo(sc);
+  /* Mirando el final, el scroll se acomoda en el acto y el viaje lo hacen los
+     mensajes, con los que entran y los que se van (hasta la 1.2 eran dos
+     movimientos, y con varios mensajes juntos el scroll suave quedaba a mitad
+     de camino). Desde más arriba, baja con el scroll suave. */
+  if (alFondo(sc) && !bajando) {
+    syncMsgs($('chat-lista'), { acomodar: () => { sc.scrollTop = sc.scrollHeight; } });
+    return;
+  }
   syncMsgs($('chat-lista'));
-  if (bajar || estaba) sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
+  if (!bajar && !bajando) return;
+  bajando = !alFondo(sc);
+  sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
 }
 
 function chatCambio(nuevo) {
   const ultimo = S.chat.messages.at(-1)?.id;
   S.chat = nuevo;
   const estan = new Set(nuevo.messages.map((m) => m.id));
-  for (const id of S.chatFuera) if (!estan.has(id)) S.chatFuera.delete(id);
+  for (const id of S.chatFuera) if (!estan.has(id)) { S.chatFuera.delete(id); borrando.delete(id); }
   const u = nuevo.messages.at(-1);
   pintarChat({ bajar: !!u?.mine && u.id !== ultimo });   // lo que escribo yo siempre se ve
   leerChat();
@@ -1713,25 +1740,96 @@ async function pegar() {
 
 /* ── Tamaño de las miniaturas ───────────────────────────────────────────── */
 
+/* Cada paso del slider es una cantidad de columnas (a la derecha, menos y más
+   grandes). Hasta la 1.2 eran píxeles: casi todo el recorrido no cambiaba nada
+   y en un punto la galería saltaba de 3 a 2. Lo que se guarda sigue siendo el
+   ancho mínimo en px, así cada tamaño de ventana saca sus columnas. */
+const THUMB = { min: 130, max: 420, gap: 16 };
+
 function ponerMiniatura(px) {
   document.documentElement.style.setProperty('--ub-thumb', `${px}px`);
+}
+
+/* Las tarjetas van de su lugar y tamaño a los nuevos, y la primera que se
+   estaba viendo se queda a la misma altura. */
+function cambiarMiniatura(px) {
+  const grid = $('grid');
+  if (!grid) return ponerMiniatura(px);
+  const sc = grid.parentElement;
+  const cards = [...grid.children].filter((el) => el.dataset.state !== 'closing');
+  const antes = cards.map((el) => el.getBoundingClientRect());
+  cards.forEach((el) => { el.__move?.cancel(); el.__move = null; });
+  const v = sc.getBoundingClientRect();
+  const i = sc.scrollTop > 0 ? cards.findIndex((el) => el.getBoundingClientRect().bottom > v.top) : -1;
+  const top = i < 0 ? 0 : cards[i].getBoundingClientRect().top;
+  ponerMiniatura(px);
+  if (i >= 0) sc.scrollTop += cards[i].getBoundingClientRect().top - top;
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const luego = cards.map((el) => el.getBoundingClientRect());
+  const fuera = (r) => r.bottom < v.top || r.top > v.bottom;
+  cards.forEach((el, n) => {
+    const a = antes[n];
+    const b = luego[n];
+    if (fuera(a) && fuera(b)) return;
+    el.__move = el.animate([
+      { transformOrigin: '0 0', transform: `translate(${a.left - b.left}px, ${a.top - b.top}px) scale(${a.width / b.width})` },
+      { transformOrigin: '0 0', transform: 'none' },
+    ], { duration: 280, easing: 'cubic-bezier(.16, 1, .3, 1)' });
+  });
 }
 
 let thumbTimer = 0;
 function wireSize() {
   const s = $('thumb-size');
-  const put = (v) => {
-    S.thumb = v;
-    ponerMiniatura(v);
-    s.style.setProperty('--op-pct', `${((v - s.min) / (s.max - s.min)) * 100}%`);
+  const ancho = () => $('view').clientWidth - 48;
+  const entran = (px) => Math.max(1, Math.floor((ancho() + THUMB.gap) / (px + THUMB.gap)));
+  const relleno = () => s.style.setProperty('--op-pct', `${(s.value / (s.max || 1)) * 100}%`);
+  let cols = 0;
+  let raf = 0;
+  let agarrado = false;
+  // Dónde cae el ancho guardado en esta ventana.
+  const medir = () => {
+    if (agarrado || ancho() <= 0) return;
+    cancelAnimationFrame(raf);
+    cols = entran(S.thumb);
+    s.step = 1;
+    s.max = entran(THUMB.min) - entran(THUMB.max);
+    s.value = entran(THUMB.min) - cols;
+    relleno();
   };
-  s.value = S.thumb;
-  put(Number(s.value));
+  /* Arrastrando, la perilla sigue al mouse; al soltarla se desliza hasta su
+     paso. Con las flechas va de a un paso. */
+  const soltar = () => {
+    if (!agarrado) return;
+    agarrado = false;
+    const de = Number(s.value);
+    const a = Math.round(de);
+    const t0 = performance.now();
+    const paso = (t) => {
+      const k = Math.min(1, Math.max(0, (t - t0) / 140));
+      s.value = de + (a - de) * (1 - (1 - k) ** 3);
+      relleno();
+      if (k < 1) raf = requestAnimationFrame(paso); else s.step = 1;
+    };
+    raf = requestAnimationFrame(paso);
+  };
+  s.addEventListener('pointerdown', () => { cancelAnimationFrame(raf); agarrado = true; s.step = 'any'; });
+  for (const e of ['pointerup', 'pointercancel', 'change', 'blur']) s.addEventListener(e, soltar);
   s.addEventListener('input', () => {
-    put(Number(s.value));
+    relleno();
+    const n = entran(THUMB.min) - Math.round(s.value);
+    if (n === cols) return;
+    cols = n;
+    // Un par de px de margen: achicar apenas la ventana no cambia las columnas.
+    S.thumb = Math.min(THUMB.max, Math.max(THUMB.min, Math.floor((ancho() - (n - 1) * THUMB.gap) / n) - 2));
+    cambiarMiniatura(S.thumb);
     clearTimeout(thumbTimer);
-    thumbTimer = setTimeout(() => window.opal.settings.save({ miniatura: Number(s.value) }).catch(() => {}), 300);
+    thumbTimer = setTimeout(() => window.opal.settings.save({ miniatura: S.thumb }).catch(() => {}), 300);
   });
+  medir();
+  const ro = new ResizeObserver(medir);
+  ro.observe($('view'));
+  Router.onLeave(() => ro.disconnect());
 }
 
 /* ── QR ─────────────────────────────────────────────────────────────────── */
@@ -1876,30 +1974,28 @@ function closeQr() {
 /* ── Purga ──────────────────────────────────────────────────────────────── */
 
 async function purgar() {
-  if (!VIEWS[Router.name]) return;   // en el Notepad no hay nada que purgar
-  const celu = Router.name === 'celu';
+  const v = Router.name;
+  if (!VIEWS[v]) return;   // en el Notepad no hay nada que purgar
+  const celu = v === 'celu';
   const n = celu ? S.out.length : S.inbox.length;
   if (!n) return;
   const okay = await confirmar(celu
     ? { title: 'Remove all from Sent', sub: `${plural(n, 'file', 'files')} will be removed and your phone will stop seeing them. The originals on your PC stay untouched.`, confirmLabel: 'Remove', danger: true }
     : { title: 'Delete all received files', sub: `${plural(n, 'received file', 'received files')} will be deleted. This can't be undone.`, confirmLabel: 'Delete', danger: true });
   if (!okay) return;
-  if (celu) {
-    S.out = [];
-    await attempt(() => api.outbox.clear(), { errorTitle: "Couldn't remove the files" });
-    Toast.show({ title: 'Sent is empty', icon: 'check', duration: 2600 });
-  } else {
-    S.inbox = [];
-    await attempt(() => api.recibidas.clear(), { errorTitle: "Couldn't delete the files" });
-    Toast.show({ title: 'Received is empty', icon: 'check', duration: 2600 });
-  }
-  // Las tarjetas se esfuman y recién ahí entra el vacío.
-  const grid = $('grid');
-  if (grid) {
-    reconcile(grid, []);
-    updateChrome();
-    setTimeout(() => { if (!VIEWS[Router.name].list().length) Router.refresh(); }, 260);
-  } else sync(celu ? 'celu' : 'recibidas');
+  if (celu) S.out = []; else S.inbox = [];
+  const fue = await attempt(async () => { await (celu ? api.outbox.clear() : api.recibidas.clear()); return true; },
+    { errorTitle: celu ? "Couldn't remove the files" : "Couldn't delete the files" });
+  if (fue) Toast.show({ title: celu ? 'Sent is empty' : 'Received is empty', icon: 'check', duration: 2600 });
+  else if (celu) S.out = await api.outbox.list();   // lo que no se pudo borrar sigue estando
+  else S.inbox = await api.recibidas.list();
+  // Las tarjetas se esfuman y recién ahí entra el vacío. Mientras tanto se
+  // pudo cambiar de vista, o llegar una foto nueva.
+  const grid = Router.name === v && $('grid');
+  if (!grid || VIEWS[v].list().length) return sync(v);
+  reconcile(grid, []);
+  updateChrome();
+  setTimeout(() => { if (Router.name === v && !VIEWS[v].list().length) Router.refresh(); }, 260);
 }
 
 /* ── Arrastrar y soltar ─────────────────────────────────────────────────── */

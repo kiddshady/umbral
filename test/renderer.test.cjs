@@ -13,7 +13,7 @@
    existe.**
    ═══════════════════════════════════════════════════════════════════════════ */
 
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -968,12 +968,43 @@ app.whenReady().then(async () => {
   ok('pero lo que escribo yo se ve', await alFondo() && (await globos()).at(-1) === 'mío');
   await foto('8-chat');
 
+  /* Borrar no hace saltar nada (1.3). En el cuadro del click todo sigue donde
+     se veía, y el alto del scroll ya es el final: antes bajaba recién cuando
+     el borrado salía del DOM, y ahí la lista caía de golpe. */
+  for (const [cual, n] of [['el último', 1], ['uno del medio', 3]]) {
+    const q = await js(`(async () => {
+      const sc = document.getElementById('chat-scroll');
+      const vivos = () => [...document.querySelectorAll('#chat-lista > .ub-msg:not([data-state=closing])')];
+      const b = vivos().at(-${n}); const tops = new Map(vivos().filter((m) => m.getBoundingClientRect().bottom > sc.getBoundingClientRect().top).map((m) => [m, m.getBoundingClientRect().top]));   // lo de afuera no se anima
+      b.querySelector('[data-msg="remove"]').click();
+      const corrido = Math.max(...[...tops].map(([m, t]) => Math.abs(m.getBoundingClientRect().top - t)));
+      const sh = sc.scrollHeight;
+      await new Promise((r) => setTimeout(r, 700));
+      return { corrido, sh, despues: sc.scrollHeight, fondo: Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight), fuera: !b.isConnected };
+    })()`);
+    ok(`borrar ${cual} con el chat al final no hace saltar nada`, q.corrido < 1 && q.sh === q.despues && q.fondo < 2 && q.fuera, JSON.stringify(q));
+  }
+  ok('el encabezado cuenta los dos, sin toast', await js(`/2 messages deleted/.test(document.getElementById('chat-undo').textContent) && !document.getElementById('chat-undo').hidden && ![...document.querySelectorAll('.op-toast__action')].some((b) => b.textContent.trim() === 'Undo')`));
+  await js(`document.getElementById('btn-chat-undo').click()`);
+  await sleep(600);
+  ok('y deshacer devuelve los dos', (await globos()).at(-1) === 'mío' && (await globos()).length === textos2().length && await js(`document.getElementById('chat-undo').hidden`));
+  for (let i = 0; i < 5; i++) await chat2.mandar(`ráfaga ${i}`);
+  await espera(async () => (await globos()).includes('ráfaga 4'));
+  await sleep(900);
+  ok('varios mensajes juntos dejan el chat al final', await js(`(() => { const s = document.getElementById('chat-scroll'); return s.scrollHeight - s.scrollTop - s.clientHeight < 2; })()`));
+  await redactar('mío');
+  key('Return');
+  await espera(() => textos2().filter((t) => t === 'mío').length === 2);
+  await chat2.borrar([chat2.get().messages.find((m) => m.text === 'mío').id]);
+  await espera(async () => (await globos()).filter((t) => t === 'mío').length === 1);
+  await sleep(500);
+
   const ultimoBorrar = `document.querySelector('#chat-lista > .ub-msg:last-child [data-msg="remove"]').click()`;
   await js(ultimoBorrar);
   await sleep(500);
   ok('borrar lo saca y allá todavía está', !(await globos()).includes('mío') && textos2().includes('mío'));
   await foto('9-chat-borrado');
-  await js(`document.querySelector('.op-toast:not([data-state=closing]) .op-toast__action').click()`);
+  await js(`document.getElementById('btn-chat-undo').click()`);
   await sleep(700);
   ok('deshacer lo devuelve', (await globos()).at(-1) === 'mío' && textos2().includes('mío'));
   await js(ultimoBorrar);
@@ -1003,6 +1034,46 @@ app.whenReady().then(async () => {
   await foto('11-chat-sin-vincular');
   chat2.cerrar();
   dos.server.close();
+
+  console.log('\n7-quater. Galería: columnas, borrar al final y purga con apuro (1.3)');
+  await tap('.op-navitem[data-view="recibidas"]');
+  await sleep(700);
+  const alta = nativeImage.createFromBitmap(Buffer.alloc(300 * 450 * 4, 160), { width: 300, height: 450 }).toPNG();
+  const habia = await cards();
+  for (let i = 0; i < 7; i++) { await request('POST', '/drop', alta, { type: 'image/png' }); await sleep(60); }
+  await espera(async () => (await cards()) === habia + 7);
+  await sleep(900);
+  const pasos = await js(`(async () => {
+    const s = document.getElementById('thumb-size'); const out = [];
+    for (let v = 0; v <= Number(s.max); v++) {
+      s.value = v; s.dispatchEvent(new Event('input'));
+      await new Promise((r) => setTimeout(r, 400));
+      out.push(getComputedStyle(document.getElementById('grid')).gridTemplateColumns.split(' ').length);
+    }
+    s.value = s.max - 1; s.dispatchEvent(new Event('input'));
+    return out;
+  })()`);
+  ok('cada paso del slider es una columna menos', pasos.length > 2 && pasos.every((c, i) => !i || c === pasos[i - 1] - 1), pasos.join());
+  await sleep(500);
+  ok('la galería queda en línea con el encabezado', await js(`(() => { const g = document.getElementById('grid').getBoundingClientRect(); const h = document.querySelector('.op-viewhead'); const r = h.getBoundingClientRect(); const c = getComputedStyle(h); return Math.abs(g.right - (r.right - parseFloat(c.paddingRight))) < 1 && Math.abs(g.left - (r.left + parseFloat(c.paddingLeft))) < 1; })()`));
+  await js(`document.querySelector('#view .op-scroll').scrollTop = 1e6`);
+  await sleep(400);
+  await js(`[...document.querySelectorAll('#grid > .ub-card')].at(-1).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 300 }))`);
+  await sleep(400);
+  const alFinal = await js(`(async () => {
+    const sc = document.querySelector('#view .op-scroll'); const u = [...document.querySelectorAll('#grid > .ub-card')].at(-1); const top = u.getBoundingClientRect().top;
+    [...document.querySelectorAll('.op-menuitem')].find((b) => b.textContent.trim() === 'Delete').click();
+    for (let i = 0; i < 60 && u.dataset.state !== 'closing'; i++) await new Promise(requestAnimationFrame);
+    const q = { corrido: Math.abs(u.getBoundingClientRect().top - top), sh: sc.scrollHeight };
+    await new Promise((r) => setTimeout(r, 700));
+    return { ...q, despues: sc.scrollHeight, fuera: !u.isConnected };
+  })()`);
+  ok('borrar la última con la galería al final no salta', alFinal.corrido < 1 && alFinal.sh === alFinal.despues && alFinal.fuera, JSON.stringify(alFinal));
+  await tap('#btn-nuke');
+  await sleep(500);
+  await js(`(() => { document.querySelector('.op-modal .op-btn--danger-solid').click(); setTimeout(() => document.querySelector('[data-view="notepad"]').click(), 120); })()`);
+  await sleep(1200);
+  ok('purgar e irse enseguida al Notepad no rompe nada', await js(`!!document.getElementById('note')`) && fs.readdirSync(path.join(DIR, 'inbox')).length === 0);
 
   console.log('\n8. Consola');
   ok('sin errores ni advertencias del renderer', errores.length === 0, '\n      ' + errores.join('\n      '));

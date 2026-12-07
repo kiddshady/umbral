@@ -307,6 +307,9 @@
    veía entero desde el primer cuadro. No es bloque contenedor ni frontera de
    backdrop: un vidrio de la vista sigue esmerilando. */
 .op-body > .op-main { isolation: isolate; }
+/* Lo fijo de adentro (la fila que se va en un reconcile()) se ubica contra la
+   vista, y sigue ahí si la vista pasa a ser el calco, que no tiene vidrio. */
+.op-body > .op-main { contain: layout; }
 /* Doble clase: shell.css, que carga después, le da a .op-main su hoja. El
    calco es opaco, así que su backdrop-filter no tendría nada que esmerilar:
    lo que pinta es la niebla YA esmerilada, en un ::before con filter: la
@@ -333,3 +336,13 @@
   filter: var(--op-glass);
 }
 .op-main--saliente[data-state='closing'] { animation: op-dissolve var(--op-t-2) var(--op-ease-both) both; }
+
+/* Acrílico (tokens.css): detrás de la ventana está el escritorio, y ningún
+   calco opaco puede copiarlo: el de arriba pintaba un rectángulo de niebla
+   encima. Ahí el calco pasa a ser una hoja de vidrio de verdad, que esmerila
+   la vista nueva que tapa mientras se funde. */
+:root.vidrio-acrilico .op-main.op-main--saliente {
+  background: var(--op-s0);
+  backdrop-filter: var(--op-glass);
+}
+:root.vidrio-acrilico .op-main.op-main--saliente::before { content: none; }

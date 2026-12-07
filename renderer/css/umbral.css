@@ -52,6 +52,12 @@
 /* La zona de herramientas de cada vista (tools() en app.js): una celda que mide
    lo de la vista con más herramientas, alineada contra la carpeta. */
 .ub-zona > span { gap: var(--op-2); }
+/* Deshacer el borrado de un mensaje, en el lugar ya reservado del Chat. */
+.ub-deshacer { align-items: center; font-size: var(--op-fs-12); color: var(--op-text-3); white-space: nowrap; }
+/* La scrollbar tiene su lugar siempre, dentro del margen derecho: cuando
+   aparece o se va no angosta lo que hay, y el borde sigue en línea con el
+   encabezado. */
+.op-app .op-main > .op-scroll.op-scroll { scrollbar-gutter: stable; padding-right: calc(var(--op-6) - 10px); }
 .op-viewhead__sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }   /* el nombre de la otra PC puede ser largo */
 .ub-size { display: flex; align-items: center; gap: var(--op-2); color: var(--op-text-4); }
 .ub-size .op-slider { width: 112px; }
@@ -278,7 +284,8 @@
 .ub-msg__estado .op-icon { width: 11px; height: 11px; }
 /* Las acciones tienen su lugar siempre: se prenden con el mouse o con Tab. */
 .ub-msg__acts { display: flex; gap: 2px; opacity: 0; transition: opacity var(--op-t-1) var(--op-ease-soft); }
-.ub-msg:is(:hover, :focus-within) .ub-msg__acts { opacity: 1; }
+.ub-msg:is(:hover, :focus-within) .ub-msg__acts,
+.ub-msg__acts:has(.is-b) { opacity: 1; }   /* copiado desde el menú: el tilde se ve igual */
 
 /* ── Overlays propios ─────────────────────────────────────────────────────────
    Flotan en #op-layer, directo sobre la ventana: ahí el vidrio sí muestrea.
@@ -582,6 +589,8 @@
   animation: ub-lineas-n var(--op-t-2) var(--op-ease-soft);
 }
 .ub-lineas__n.is-actual { color: var(--op-text-2); }
+/* Al limpiar se van con el texto; el 1 se queda, que es el del campo vacío. */
+.ub-note__text.is-limpiando ~ .ub-lineas .ub-lineas__n:not(:first-child) { color: transparent; transition-duration: var(--op-t-2); }
 @keyframes ub-lineas-n { from { color: transparent; } }
 
 /* El espejo con el que se mide dónde cae el cursor (y cada número): misma
