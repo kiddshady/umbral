@@ -156,13 +156,13 @@ function json(res, code, obj) {
   res.end(body);
 }
 
-function readBody(req) {
+function readBody(req, max = MAX_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
     req.on('data', (c) => {
       total += c.length;
-      if (total > MAX_BYTES) { reject(new Error('too-big')); req.destroy(); return; }
+      if (total > max) { reject(new Error('too-big')); req.destroy(); return; }
       chunks.push(c);
     });
     req.on('end', () => resolve(Buffer.concat(chunks)));
@@ -207,7 +207,10 @@ function createUmbralServer({ inboxDir, basePort, onFile, outbox, thumb, onDeliv
   const pagePath = path.join(__dirname, 'phone.html');
 
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://umbral');
+    // Una dirección que no se deja leer («//») tira acá: sin esto el pedido
+    // quedaba colgado y el rechazo, suelto.
+    let url;
+    try { url = new URL(req.url, 'http://umbral'); } catch { return json(res, 400, { ok: false, error: 'bad-url' }); }
     const p = url.pathname;
     try {
       // La otra PC va por su lado: ni sus llaves abren lo del celu, ni al revés.
@@ -227,7 +230,8 @@ function createUmbralServer({ inboxDir, basePort, onFile, outbox, thumb, onDeliv
       }
       if (req.method === 'POST' && p === '/pair') {
         let body = {};
-        try { body = JSON.parse((await readBody(req)).toString('utf8') || '{}'); } catch { /* cuerpo roto: código vacío */ }
+        // Todavía no mostró ninguna llave: un código y un nombre entran de sobra en 4 KB.
+        try { body = JSON.parse((await readBody(req, 4096)).toString('utf8') || '{}'); } catch { /* cuerpo roto: código vacío */ }
         const r = pairing.redeem(body.code);
         if (!r.ok) return json(res, r.error === 'bad-code' ? 403 : 409, r);
         onPaired?.({ device: String(body.device || '').slice(0, 60) });
@@ -354,6 +358,7 @@ function createUmbralServer({ inboxDir, basePort, onFile, outbox, thumb, onDeliv
     // 'finish' solo si el último byte salió: una descarga cortada no cuenta como entregada
     if (onDone) res.on('finish', () => { onDone().catch(() => {}); });
     stream.on('error', () => res.destroy());
+    res.on('close', () => stream.destroy());   // cortada a la mitad: no dejar el archivo tomado
   }
 
   // 4747, y si está tomado probamos los siguientes

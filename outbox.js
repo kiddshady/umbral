@@ -20,7 +20,16 @@ function createOutbox(outboxDir) {
 
   // Temporal de nombre único + rename con reintentos: dos escrituras seguidas
   // con un .tmp fijo se pisan y una se pierde.
-  async function save() {
+  // De a una: quitar varios juntos lanzaba guardados en paralelo, y el que
+  // terminaba último podía ser el más viejo.
+  let cola = Promise.resolve();
+  function save() {
+    const esta = cola.then(escribir);
+    cola = esta.catch(() => {});
+    return esta;
+  }
+
+  async function escribir() {
     const tmp = `${stateFile}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
     await fsp.writeFile(tmp, JSON.stringify(state));
     for (let i = 0; ; i++) {

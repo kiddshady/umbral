@@ -71,6 +71,9 @@
   li .st { display:flex; transition:color .2s var(--ease); }
   li.ok .st { color:var(--ok); }
   li.err .st { color:var(--danger); }
+  li .pct { font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; transition:color .2s var(--ease); }
+  li.err .pct { color:var(--danger); }
+  li.err { cursor:pointer; }
 
   /* ---- recibir */
   .recv-head { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:38px; }
@@ -261,29 +264,48 @@
     const files = [...f.files]; f.value = '';
     for (const file of files) {
       const li = document.createElement('li');
-      li.innerHTML = '<span class="st" style="color:var(--muted)">' + SVG.spin + '</span><span class="name"></span>';
+      li.innerHTML = '<span class="st"></span><span class="name"></span><span class="pct"></span>';
       li.querySelector('.name').textContent = file.name;
       sent.prepend(li);
       reveal(li, 'show');
-      let ok = false;
-      try {
-        const r = await fetch('/drop', {
-          method: 'POST',
-          // El nombre viaja aparte y codificado (tildes): desde la 0.5 la PC
-          // guarda cada archivo con el suyo. Las imágenes van por la fecha.
-          headers: { 'content-type': file.type || 'application/octet-stream',
-                     'x-umbral-name': encodeURIComponent(file.name), ...auth() },
-          body: file,
-        });
-        if (r.status === 401) pedirVinculo();
-        ok = r.ok && (await r.json()).ok;
-      } catch {}
-      li.classList.add(ok ? 'ok' : 'err');
-      const st = li.querySelector('.st');
-      st.style.color = '';
-      st.innerHTML = ok ? SVG.check : SVG.x;
+      li.addEventListener('click', () => { if (li.classList.contains('err')) mandar(file, li); });
+      await mandar(file, li);
     }
   });
+
+  // Con XMLHttpRequest y no con fetch: es el que cuenta cuánto subió.
+  const subir = (file, onPct) => new Promise((resolve) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', '/drop');
+    // El nombre viaja aparte y codificado (tildes): desde la 0.5 la PC
+    // guarda cada archivo con el suyo. Las imágenes van por la fecha.
+    const h = { 'content-type': file.type || 'application/octet-stream',
+                'x-umbral-name': encodeURIComponent(file.name), ...auth() };
+    for (const k in h) x.setRequestHeader(k, h[k]);
+    x.upload.onprogress = (e) => { if (e.lengthComputable) onPct(Math.round(e.loaded / e.total * 100)); };
+    x.onload = () => {
+      let ok = false;
+      try { ok = x.status === 200 && JSON.parse(x.responseText).ok; } catch {}
+      resolve({ ok, status: x.status });
+    };
+    x.onerror = x.onabort = () => resolve({ ok: false, status: 0 });
+    x.send(file);
+  });
+
+  async function mandar(file, li) {
+    const st = li.querySelector('.st');
+    const pct = li.querySelector('.pct');
+    li.classList.remove('err');
+    st.style.color = 'var(--muted)';
+    st.innerHTML = SVG.spin;
+    pct.textContent = '';
+    const r = await subir(file, (n) => { pct.textContent = n + ' %'; });
+    if (r.status === 401) pedirVinculo();
+    li.classList.add(r.ok ? 'ok' : 'err');
+    st.style.color = '';
+    st.innerHTML = r.ok ? SVG.check : SVG.x;
+    pct.textContent = r.ok ? '' : r.status === 0 ? "Can't reach your PC. Tap to retry" : 'Not sent. Tap to retry';
+  }
 
   // ------------------------------------------------------------ recibir
 

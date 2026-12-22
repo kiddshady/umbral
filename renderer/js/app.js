@@ -12,7 +12,7 @@
 import { Icons } from './icons.js';
 import { Tooltip, Toast, Menu, FieldMenu, Modal } from './overlays.js';
 import Router from './router.js';
-import { initClickFlash, initScrollFades, raf2, exit, swap, numero, frase, reconcile, stagger, deslizarAncho, celda, roll, contador, ocupar } from './motion.js';
+import { initClickFlash, initScrollFades, raf2, exit, swap, numero, frase, reconcile, stagger, deslizarAncho, celda, roll, contador, ocupar, valor } from './motion.js';
 import { esc, paint, head, mark, status, attempt, colorToken } from './ui.js';
 import { Shell, Composer } from './shell.js';
 import { fmtBytes, fmtClock, plural, locale } from './format.js';
@@ -117,14 +117,22 @@ async function exportar(fn) {
 
 function removeIn(name) {
   S.inbox = S.inbox.filter((i) => i.name !== name);
-  api.recibidas.remove(name);
   sync('recibidas');
+  quitar(() => api.recibidas.remove(name), "Couldn't delete the file", 'recibidas');
+}
+
+/* La tarjeta se va enseguida; si el archivo no se pudo quitar, vuelve. */
+async function quitar(fn, errorTitle, v) {
+  if (await attempt(async () => { await fn(); return true; }, { errorTitle })) return;
+  if (v === 'celu') S.out = await api.outbox.list().catch(() => S.out);
+  else S.inbox = await api.recibidas.list().catch(() => S.inbox);
+  sync(v);
 }
 
 function removeOut(name) {
   S.out = S.out.filter((i) => i.name !== name);
-  api.outbox.remove(name);
   sync('celu');
+  quitar(() => api.outbox.remove(name), "Couldn't remove the file", 'celu');
 }
 
 function addIn(item) {
@@ -1685,8 +1693,8 @@ function quitarBajadas() {
   const done = S.out.filter((i) => i.delivered);
   if (!done.length) return;
   S.out = S.out.filter((i) => !i.delivered);
-  for (const item of done) api.outbox.remove(item.name);
   sync('celu');
+  quitar(() => Promise.all(done.map((item) => api.outbox.remove(item.name))), "Couldn't remove some files", 'celu');
   Toast.show({ title: `${plural(done.length, 'file', 'files')} removed`, icon: 'sweep', duration: 2600 });
 }
 
@@ -1981,7 +1989,7 @@ async function purgar() {
   if (!n) return;
   const okay = await confirmar(celu
     ? { title: 'Remove all from Sent', sub: `${plural(n, 'file', 'files')} will be removed and your phone will stop seeing them. The originals on your PC stay untouched.`, confirmLabel: 'Remove', danger: true }
-    : { title: 'Delete all received files', sub: `${plural(n, 'received file', 'received files')} will be deleted. This can't be undone.`, confirmLabel: 'Delete', danger: true });
+    : { title: 'Delete all received files', sub: `${plural(n, 'received file', 'received files')} will go to the Recycle Bin.`, confirmLabel: 'Delete', danger: true });
   if (!okay) return;
   if (celu) S.out = []; else S.inbox = [];
   const fue = await attempt(async () => { await (celu ? api.outbox.clear() : api.recibidas.clear()); return true; },
@@ -2064,7 +2072,9 @@ function updView(s) {
     case 'checking': return s.manual && { ico: 'spin', title: 'Checking for updates', sub: 'Contacting GitHub', indet: true };
     case 'current': return s.manual && { ico: 'check', title: "You're up to date", sub: `Umbral ${s.current}`, auto: 3200,
       acts: [['close', 'Done', 'op-btn--secondary']] };
-    case 'error': return s.manual && { ico: 'alert', bad: true, title: "Couldn't check for updates", sub: s.error,
+    case 'error': if (s.from === 'download') return { ico: 'alert', bad: true, title: `Couldn't download ${s.version}`, sub: s.error,
+      acts: [['download', 'Retry', 'op-btn--secondary']] };
+      return s.manual && { ico: 'alert', bad: true, title: "Couldn't check for updates", sub: s.error,
       acts: [['check', 'Retry', 'op-btn--secondary']] };
     case 'unsupported': return s.manual && { ico: 'alert', bad: true, title: 'No automatic updates', sub: s.reason,
       acts: [['close', 'OK', 'op-btn--secondary']] };
@@ -2224,6 +2234,15 @@ async function boot() {
 
   api.pc.onState(pcCambio);
   api.pc.onIr(() => go('pc'));
+  // La PC cambió de red: la dirección y el QR de antes ya no llevan a nada.
+  api.onServerInfo(async (info) => {
+    S.url = info.url || '';
+    S.qr = await api.qr().catch(() => S.qr);
+    valor($('addr'), esc(S.url));
+    for (const n of document.querySelectorAll('.ub-empty__addr')) valor(n, esc(S.url));
+    const img = qr?.querySelector('.ub-qr__code img');
+    if (img) { img.src = S.qr; img.alt = `QR code for ${S.url}`; }
+  });
   api.recibidas.onNew((item, desde) => {
     addIn(item);
     const t = Toast.show({ title: `${item.image ? 'Image' : 'File'} received${desde ? ` from ${desde}` : ''}`, text: item.name,

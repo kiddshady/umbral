@@ -107,23 +107,6 @@ const outbox = createOutbox(path.join(dataDir, 'outbox'));
 // después de la migración.
 let notepad = null;
 
-/* Las notas del mod viejo de la terminal (S:\tools\Notepad\notas.md) pasan una
-   sola vez al final del Notepad: desde la 0.13 el Notepad de Fran y CC es
-   este. Solo la instalada, que es la que usa Fran; el ajuste lo recuerda. */
-const NOTAS_VIEJAS = 'S:\\tools\\Notepad\\notas.md';
-async function traerNotasViejas() {
-  if (!app.isPackaged || SMOKE) return;
-  const settings = await store.loadSettings().catch(() => ({}));
-  if (settings.notasMigradas) return;
-  const viejas = (await fsp.readFile(NOTAS_VIEJAS, 'utf8').catch(() => '')).replace(/\r\n?/g, '\n').trim();
-  if (viejas) {
-    const { text } = notepad.get();
-    if (!text.includes(viejas)) notepad.set(text.trim() ? `${text.replace(/\n+$/, '')}\n\n${viejas}` : viejas, { desde: 'archivo' });
-    await notepad.flush();
-  }
-  await store.updateSettings((s) => ({ ...s, notasMigradas: true })).catch(() => {});
-}
-
 /* `Umbral.exe --notepad` (lo que corre /notepad, el comando del mod) abre la
    ventana en el Notepad. Si llega antes de que el renderer esté listo, espera. */
 let pendingNotepad = process.argv.includes('--notepad');
@@ -304,17 +287,34 @@ function ensureSendToShortcut() {
 // Red
 // ---------------------------------------------------------------------------
 
-function lanIp() {
-  const nets = os.networkInterfaces();
-  let candidate = null;
-  for (const name of Object.keys(nets)) {
-    for (const net of nets[name] || []) {
+// Las de máquinas virtuales también son 192.168.*, y el celu no llega a ellas.
+const VIRTUAL = /vethernet|virtualbox|vmware|hyper-v|wsl|docker|tailscale|zerotier|\btap\b/i;
+
+function lanIp(nets = os.networkInterfaces()) {
+  let mejor = null;
+  for (const [name, lista] of Object.entries(nets)) {
+    for (const net of lista || []) {
       if (net.family !== 'IPv4' || net.internal) continue;
-      if (net.address.startsWith('192.168.')) return net.address; // la casa
-      candidate ??= net.address;
+      let puntos = net.address.startsWith('192.168.') ? 2 : 1;   // la casa
+      if (net.address.startsWith('169.254.')) puntos = -20;      // sin red todavía
+      if (VIRTUAL.test(name)) puntos -= 10;
+      if (!mejor || puntos > mejor.puntos) mejor = { puntos, address: net.address };
     }
   }
-  return candidate || '127.0.0.1';
+  return mejor?.address || '127.0.0.1';
+}
+
+/* La dirección cambia con la app abierta: arranca con Windows, muchas veces
+   antes que el Wi-Fi, y la laptop va de una red a otra. Se vuelve a mirar cada
+   vez que alguien la pide y cada tanto; si cambió, la ventana se entera. */
+function mirarDireccion() {
+  if (!serverInfo.port) return serverInfo;
+  const ip = lanIp();
+  if (ip !== serverInfo.ip) {
+    serverInfo = { ...serverInfo, ip, url: `http://${ip}:${serverInfo.port}` };
+    sendWin('server:changed', serverInfo);
+  }
+  return serverInfo;
 }
 
 // ---------------------------------------------------------------------------
@@ -669,27 +669,34 @@ ipcMain.handle('recibidas:open', (_e, name) => openFile(safeJoin(name)));
 
 ipcMain.handle('recibidas:export', (_e, name) => exportFile(safeJoin(name)));
 
+// Lo recibido puede ser la única copia: va a la papelera de Windows, no se
+// borra. En el humo sí se borra, para no llenarle la papelera a nadie.
+async function aLaPapelera(full) {
+  if (!(await fsp.stat(full).catch(() => null))?.isFile()) return;
+  if (SMOKE) await fsp.rm(full, { force: true });
+  else await shell.trashItem(full);
+}
+
 ipcMain.handle('recibidas:delete', async (_e, name) => {
-  await fsp.rm(safeJoin(name), { force: true });
+  await aLaPapelera(safeJoin(name));
   return { ok: true };
 });
 
 // La carpeta es solo de lo que llegó del celu: se vacía entera.
 ipcMain.handle('recibidas:clear', async () => {
   const files = await fsp.readdir(inboxDir).catch(() => []);
-  await Promise.all(files.map(async (f) => {
-    const full = path.join(inboxDir, f);
-    if ((await fsp.stat(full).catch(() => null))?.isFile()) await fsp.rm(full, { force: true });
-  }));
+  const r = await Promise.allSettled(files.map((f) => aLaPapelera(path.join(inboxDir, f))));
+  const mal = r.find((x) => x.status === 'rejected');
+  if (mal) throw mal.reason;
   return { ok: true };
 });
 
-ipcMain.handle('server:info', () => serverInfo);
+ipcMain.handle('server:info', () => mirarDireccion());
 
 // El QR lleva la llave en el fragmento: el navegador del celu la guarda y
 // nunca viaja a ningún servidor (ver pairing.js).
 const qrDataUrl = () =>
-  QRCode.toDataURL(`${serverInfo.url}/#k=${pairing.llave()}`, {
+  QRCode.toDataURL(`${mirarDireccion().url}/#k=${pairing.llave()}`, {
     margin: 1,
     width: 220,
     color: { dark: '#0d0d0e', light: '#ededed' }, // clásico oscuro-sobre-claro: escanea siempre
@@ -869,7 +876,6 @@ app.whenReady().then(async () => {
     onChange: (estado, desde) => { if (desde !== 'pc') sendWin('notepad:changed', { ...estado, desde }); },
   });
   await notepad.load();
-  await traerNotasViejas();
   const vinculo = store.doc('vinculo', null);
   pairing = await createPairing({
     load: async () => (await vinculo.read())?.llave || null,
@@ -919,8 +925,9 @@ app.whenReady().then(async () => {
     notepad,
     enlace,
   });
-  const ip = lanIp();
-  serverInfo = { ip, port, url: `http://${ip}:${port}` };
+  serverInfo = { ip: null, port, url: null };
+  mirarDireccion();
+  setInterval(mirarDireccion, 15_000).unref();
   chat.conectar(enlace);   // con el servidor ya escuchando: la otra puede contestar enseguida
   console.log(`[umbral] escuchando en ${serverInfo.url} — inbox: ${inboxDir}`);
 
@@ -935,6 +942,15 @@ app.whenReady().then(async () => {
   ensureSendToShortcut();
   pcVinculada = enlace.get().linked;
   ensureSendToPc();
+}).catch((err) => {
+  // Sin esto quedaba un proceso sin ventana que además no dejaba abrir otro.
+  console.error('[umbral] no pudo arrancar', err);
+  if (!SMOKE) {
+    dialog.showErrorBox("Umbral couldn't start", err?.code === 'EADDRINUSE'
+      ? `Ports ${BASE_PORT} to ${BASE_PORT + 10} are taken by other programs. Close one of them and open Umbral again.`
+      : String(err?.message || err));
+  }
+  app.exit(1);
 });
 
 app.on('before-quit', () => { quitting = true; });

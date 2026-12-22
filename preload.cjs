@@ -66,6 +66,7 @@ contextBridge.exposeInMainWorld('umbral', {
     onNew: (cb) => on('recibidas:new', cb),
   },
   serverInfo: () => ipcRenderer.invoke('server:info'),
+  onServerInfo: (cb) => on('server:changed', cb),
   qr: () => ipcRenderer.invoke('server:qr'),
   pair: {
     start: () => ipcRenderer.invoke('pair:start'),

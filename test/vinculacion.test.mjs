@@ -11,6 +11,7 @@ import { createRequire } from 'module';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import net from 'net';
 
 const require = createRequire(import.meta.url);
 const { createPairing, MAX_FAILS } = require('../pairing.js');
@@ -93,6 +94,21 @@ await pairing.revoke();
 ok('cambia la llave y la guarda', pairing.llave() !== vieja && saved === pairing.llave());
 ok('la vieja deja de servir', (await get('/out', vieja)).status === 401);
 ok('la nueva sirve', (await get('/out', pairing.llave())).status === 200);
+
+console.log('\n6. Pedidos rotos');
+const crudo = (linea, cuerpo = '') => new Promise((resolve) => {
+  const s = net.connect(server.address().port, '127.0.0.1');
+  let out = '';
+  s.setTimeout(3000, () => { s.destroy(); resolve(out || 'colgado'); });
+  s.on('data', (d) => { out += d; });
+  s.on('error', () => resolve(out || 'cortado'));
+  s.on('close', () => resolve(out || 'cortado'));
+  s.write(`${linea}\r\nHost: x\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(cuerpo)}\r\n\r\n${cuerpo}`);
+});
+ok('una dirección ilegible contesta 400', (await crudo('GET // HTTP/1.1')).startsWith('HTTP/1.1 400'));
+const gigante = await crudo('POST /pair HTTP/1.1', 'x'.repeat(300_000));
+ok('/pair no traga un cuerpo gigante', !gigante.startsWith('HTTP/1.1 200') && gigante !== 'colgado', gigante.slice(0, 40));
+ok('y el servidor sigue en pie', (await get('/out', pairing.llave())).status === 200);
 
 server.close();
 fs.rmSync(DIR, { recursive: true, force: true });

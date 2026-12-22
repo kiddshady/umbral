@@ -1075,6 +1075,16 @@ app.whenReady().then(async () => {
   await sleep(1200);
   ok('purgar e irse enseguida al Notepad no rompe nada', await js(`!!document.getElementById('note')`) && fs.readdirSync(path.join(DIR, 'inbox')).length === 0);
 
+  // La PC cambia de red con la ventana abierta: la dirección se pone al día sola.
+  const netsReales = os.networkInterfaces;
+  const red = (address) => [{ family: 'IPv4', internal: false, address }];
+  os.networkInterfaces = () => ({ 'VMware Network Adapter': red('192.168.99.1'), 'Wi-Fi': red('10.1.2.3') });
+  await js(`window.umbral.serverInfo()`);
+  await sleep(900);
+  const dir = await js(`document.getElementById('addr').textContent`);
+  ok('al cambiar de red cambia la dirección, y no elige la virtual', dir === `http://10.1.2.3:${PORT}`, dir);
+  os.networkInterfaces = netsReales;
+
   console.log('\n8. Consola');
   ok('sin errores ni advertencias del renderer', errores.length === 0, '\n      ' + errores.join('\n      '));
 

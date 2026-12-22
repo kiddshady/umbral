@@ -83,7 +83,10 @@ function init(opts) {
     state.current = '0.0.1';
   }
 
-  autoUpdater.on('checking-for-update', () => set({ phase: 'checking', error: '' }));
+  // La búsqueda de cada tantas horas no toca una tarjeta que ya ofrece versión:
+  // antes la escondía y la volvía a mostrar.
+  const callada = () => state.phase === 'available' && !state.manual;
+  autoUpdater.on('checking-for-update', () => { if (!callada()) set({ phase: 'checking', error: '', from: '' }); });
   autoUpdater.on('update-available', (info) => set({
     phase: 'available',
     version: info?.version || null,
@@ -102,11 +105,19 @@ function init(opts) {
     version: info?.version || state.version,
     pct: 1,
   }));
-  autoUpdater.on('error', (err) => set({ phase: 'error', error: message(err) }));
+  autoUpdater.on('error', (err) => { if (!callada()) fallo(err); });
 
   setTimeout(() => check(), 8000);
   setInterval(() => check(), EVERY_MS);
   return state;
+}
+
+/* `from` dice qué falló: una descarga la pediste vos, así que se avisa siempre;
+   una búsqueda automática sin internet, no. El error llega dos veces (el evento
+   y la promesa) y la segunda no puede pisar el origen. */
+function fallo(err) {
+  const from = state.phase === 'downloading' ? 'download' : state.phase === 'error' ? state.from : 'check';
+  return set({ phase: 'error', error: message(err), from });
 }
 
 async function check({ manual = false } = {}) {
@@ -117,18 +128,19 @@ async function check({ manual = false } = {}) {
   try {
     await autoUpdater.checkForUpdates();
   } catch (err) {
-    set({ phase: 'error', error: message(err) });
+    if (manual || state.phase !== 'available') fallo(err);
   }
   return state;
 }
 
 async function download() {
-  if (!autoUpdater || state.phase !== 'available') return state;
+  const reintento = state.phase === 'error' && state.from === 'download';
+  if (!autoUpdater || (state.phase !== 'available' && !reintento)) return state;
   set({ phase: 'downloading', pct: 0 });
   try {
     await autoUpdater.downloadUpdate();
   } catch (err) {
-    set({ phase: 'error', error: message(err) });
+    fallo(err);
   }
   return state;
 }
