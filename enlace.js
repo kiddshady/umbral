@@ -146,8 +146,9 @@ async function createEnlace({ load, save, inboxDir, llegandoDir, port, cleanName
   const codigoVivo = () => Date.now() < codigoHasta;
 
   async function guardar(datos) {
-    otra = datos;
+    // Primero el disco: si no se pudo, la memoria sigue diciendo lo mismo que él.
     await save(datos);
+    otra = datos;
     cambio();
   }
 

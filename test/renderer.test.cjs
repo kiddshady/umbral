@@ -1075,6 +1075,14 @@ app.whenReady().then(async () => {
   await sleep(1200);
   ok('purgar e irse enseguida al Notepad no rompe nada', await js(`!!document.getElementById('note')`) && fs.readdirSync(path.join(DIR, 'inbox')).length === 0);
 
+  const anilloFin = await js(`(async () => {
+    const [a, b] = document.querySelectorAll('.op-navitem'); const z = (ms) => new Promise((r) => setTimeout(r, ms));
+    a.focus({ focusVisible: false }); await z(400); b.focus({ focusVisible: false });
+    const vistos = new Set(); const t = performance.now();
+    while (performance.now() - t < 220) { await new Promise(requestAnimationFrame); vistos.add(getComputedStyle(a).outlineColor); }
+    b.blur(); return [...vistos]; })()`);
+  ok('con el mouse, al irse el foco no destella ningún anillo', anilloFin.length > 0 && anilloFin.every((c) => c === 'rgba(0, 0, 0, 0)'), anilloFin.slice(0, 4).join(' '));
+
   // La PC cambia de red con la ventana abierta: la dirección se pone al día sola.
   const netsReales = os.networkInterfaces;
   const red = (address) => [{ family: 'IPv4', internal: false, address }];
