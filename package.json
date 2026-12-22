@@ -8,12 +8,12 @@
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "test": "node test/tokens.test.mjs && node test/store.test.mjs && node test/format.test.mjs && node test/vinculacion.test.mjs && node test/enlace.test.mjs && node test/chat.test.mjs && node test/archivos.test.mjs && node test/notepad.test.mjs",
+    "test": "node test/tokens.test.mjs && node test/store.test.mjs && node test/format.test.mjs && node test/vinculacion.test.mjs && node test/enlace.test.mjs && node test/chat.test.mjs && node test/archivos.test.mjs && node test/notepad.test.mjs && node test/updater.test.mjs",
     "smoke": "electron test/renderer.test.cjs",
     "icons": "node scripts/build-icons.mjs",
     "dist": "electron-builder --win --publish never",
     "dist:portable": "electron-builder --win portable --publish never",
-    "release": "electron-builder --win --publish always"
+    "release": "node ../Rad/tools/release.mjs ."
   },
   "devDependencies": {
     "electron": "44.12.1",

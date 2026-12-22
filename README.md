@@ -10,16 +10,16 @@ La puerta entre el teléfono y la PC, por la red local: lo que mandás desde el 
 - `Ctrl 1` a `Ctrl 5` van a Recibidas, Para el celu, Notepad, la otra PC y el Chat, en el orden del rail (también con el teclado numérico).
 - Cerrar la ventana la esconde en el tray; el servidor sigue andando.
 - En Android también está [Umbral Mobile](../UmbralMobile): encuentra a la PC sola y aparece en el menú Compartir.
-- Se actualiza sola desde los releases de este repo (no la versión portable).
+- Se actualiza sola desde los releases de este repo (no la versión portable), y solo si el release trae la firma de la clave de publicación (`src/firma/`, copiada de [Rad](https://github.com/kiddshady/Rad)).
 - La interfaz está hecha sobre [Opal](../Opal), la plantilla de vidrio (desde la 0.13; hasta la 0.12 fue [Onyx](../Onyx), en violeta): acromática, con el shell de hojas que flotan sobre la niebla (el rail, la vista) y la ley del énfasis (lo importante es un pozo con el canto vivo, nada se rellena de acento). Las hojas y los módulos `op-` son del framework (no se renombran) y lo propio de Umbral vive en `renderer/css/umbral.css` y `renderer/js/app.js`, con prefijo `ub-`. Al `Toast` de Opal se le trajo de Onyx el botón de acción (`action`, el Deshacer de Limpiar). Lo que flota (menú, toast) tiene el tono de las tarjetas que tapa: las bases (`--op-flota-base` 95 %, `--op-flota-toast-base` 90 %) se midieron a píxel. El color se cambia con `node tools/retint.mjs`, nunca a mano.
 
 ```bash
 npm install
 npm start          # desarrollo (puerto 4748, datos en .devdata/)
-npm test           # tokens, escritura atómica, formato, vinculación, la otra PC, el chat, archivos que llegan y el Notepad
+npm test           # tokens, escritura atómica, formato, vinculación, la otra PC, el chat, archivos que llegan, el Notepad y las actualizaciones
 npm run smoke      # arranca el main real con datos temporales y recorre la app
 npm run dist       # instalador + portable en dist/, sin publicar
-npm run release    # publica el release en GitHub (necesita GH_TOKEN)
+npm run release -- --title "qué trae" --notes notas.md   # firma y publica (GH_TOKEN, el tag subido y la contraseña de la clave)
 ```
 
 Kidd Shady · Umbrovex Systems — MIT

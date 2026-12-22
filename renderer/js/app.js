@@ -2074,6 +2074,8 @@ function updView(s) {
       acts: [['close', 'Done', 'op-btn--secondary']] };
     case 'error': if (s.from === 'download') return { ico: 'alert', bad: true, title: `Couldn't download ${s.version}`, sub: s.error,
       acts: [['download', 'Retry', 'op-btn--secondary']] };
+      if (s.from === 'signature') return { ico: 'alert', bad: true, title: `${s.version} won't be installed`, sub: s.error,
+      acts: [['close', 'OK', 'op-btn--secondary']] };
       return s.manual && { ico: 'alert', bad: true, title: "Couldn't check for updates", sub: s.error,
       acts: [['check', 'Retry', 'op-btn--secondary']] };
     case 'unsupported': return s.manual && { ico: 'alert', bad: true, title: 'No automatic updates', sub: s.reason,

@@ -12,12 +12,19 @@
 // No funciona desde el código fuente ni en la portable (un solo .exe que no
 // tiene instalación que reemplazar); en esos casos se dice, no se falla callado.
 
+//
+// Nada se instala sin la firma de Fran (src/firma/barrera.cjs): cada release la
+// trae en su latest.yml y acá se comprueba contra el instalador bajado.
+
 const { app } = require('electron');
+const { ponerBarrera } = require('./src/firma/barrera.cjs');
+const { APP_ID } = require('./src/firma/app.cjs');
 
 const RELEASES = 'https://github.com/kiddshady/umbral/releases';
 const EVERY_MS = 6 * 60 * 60 * 1000;
 
 let autoUpdater = null;
+let barrera = null;
 let getWin = () => null;
 let onChange = () => {};
 
@@ -83,11 +90,18 @@ function init(opts) {
     state.current = '0.0.1';
   }
 
+  barrera = ponerBarrera(autoUpdater, {
+    appId: APP_ID,
+    actual: () => state.current,
+    alRechazar: (version) => set({ phase: 'error', from: 'signature', version, error: "It doesn't have a valid signature." }),
+    ...opts.firma,   // solo los tests: su clave
+  });
+
   // La búsqueda de cada tantas horas no toca una tarjeta que ya ofrece versión:
   // antes la escondía y la volvía a mostrar.
   const callada = () => state.phase === 'available' && !state.manual;
   autoUpdater.on('checking-for-update', () => { if (!callada()) set({ phase: 'checking', error: '', from: '' }); });
-  autoUpdater.on('update-available', (info) => set({
+  autoUpdater.on('update-available', (info) => barrera.ofrecible(info) && set({
     phase: 'available',
     version: info?.version || null,
     name: String(info?.releaseName || '').trim() || `Umbral ${info?.version || ''}`.trim(),
@@ -100,7 +114,7 @@ function init(opts) {
     phase: 'downloading',
     pct: Math.max(0, Math.min(1, Number(p?.percent || 0) / 100)),
   }));
-  autoUpdater.on('update-downloaded', (info) => set({
+  autoUpdater.on('update-downloaded', async (info) => await barrera.bajada(info) && set({
     phase: 'ready',
     version: info?.version || state.version,
     pct: 1,
@@ -145,8 +159,10 @@ async function download() {
   return state;
 }
 
-function install(beforeQuit) {
+async function install(beforeQuit) {
   if (!autoUpdater || state.phase !== 'ready') return false;
+  // Antes de avisar que se sale: si no verifica, Umbral sigue como estaba.
+  if (!await barrera.lista()) return false;
   // quitAndInstall cierra la app: primero se contesta el IPC, después se sale.
   setImmediate(() => {
     beforeQuit?.();
